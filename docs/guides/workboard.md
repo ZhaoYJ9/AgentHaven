@@ -295,7 +295,7 @@ Refused example and actual result:
 
 ```text
 codex: comment <task>
-✗ codex: comment <task> — body is required
+✗ codex: comment <task> — write "comment <task> <text>"
 ```
 
 ### ask
@@ -315,7 +315,7 @@ Refused example and actual result:
 
 ```text
 codex: ask <task>
-✗ codex: ask <task> — question is required
+✗ codex: ask <task> — write "ask <task> [@agent|@humans] <question>"
 ```
 
 ### answer
