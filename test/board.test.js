@@ -630,6 +630,31 @@ test('workboard: inbox, questions, messages, split, lead and goal by file', () =
   assert.equal(s.stats().goal.text, 'Release 2.0');
 });
 
+test('workboard: split seq with no parts is refused and creates nothing', () => {
+  const s = tmpStore();
+  const dir = tmpDir('ah-wb-split-seq-');
+  const file = path.join(dir, wb.BOARD);
+  wb.syncOnce(s, dir);
+  const run = (line) => {
+    fs.appendFileSync(file, `${line}\n`);
+    return wb.syncOnce(s, dir).results[0];
+  };
+  const parent = s.createTask({ title: 'Big refactor', actor: 'you' });
+  const id = parent.id.slice(5, 11);
+  for (const line of [`codex: split ${id} seq`, `codex: split ${id} SEQ`, `codex: split ${id} Seq   `, `codex: split ${id}`]) {
+    const result = run(line);
+    assert.equal(result.ok, false, line);
+    assert.match(result.message, /parts must be a list of 1 to 20 subtasks/, line);
+    assert.equal(s.listTasks().length, 1, `${line} must not create a subtask`);
+  }
+  assert.equal(s.getTask(parent.id).version, parent.version, 'the parent is unchanged');
+
+  assert.equal(run(`codex: split ${id} seq First; Second`).ok, true);
+  assert.deepEqual(s.listTasks().filter((t) => t.id !== parent.id).map((t) => t.title).sort(), ['First', 'Second']);
+  assert.equal(run(`codex: split ${id} Third; Fourth`).ok, true);
+  assert.ok(s.listTasks().some((t) => t.title === 'Third'));
+});
+
 test('workboard: handoff, release and block enforce claim ownership; comment validates its target', () => {
   const s = tmpStore();
   const dir = tmpDir('ah-wb-ownership-');

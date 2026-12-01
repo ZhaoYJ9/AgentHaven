@@ -396,8 +396,8 @@ function applyCommand(store, raw) {
         return { ok: true, message: `sent to ${mm[1]}` };
       }
       case 'split': {
-        const seq = /^seq\s+/i.test(after);
-        const parts = after.replace(/^seq\s+/i, '').split(';').map((x) => x.trim()).filter(Boolean);
+        const seq = /^seq(\s+|$)/i.test(after);
+        const parts = after.replace(/^seq(\s+|$)/i, '').split(';').map((x) => x.trim()).filter(Boolean);
         const r = store.splitTask(task(), { actor, parts, sequential: seq });
         return { ok: true, message: `split into ${r.subtasks.map((c) => c.id).join(', ')}` };
       }
