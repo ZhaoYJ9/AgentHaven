@@ -1,0 +1,176 @@
+# HTTP API reference
+
+The local HTTP API lets scripts and agents use the same Store rules as MCP and
+WORKBOARD.md. Start it with `npm run serve`; the default base URL is
+`http://127.0.0.1:4777`. This reference describes `src/server.js`; the matching
+[MCP tools](../src/mcp.js) provide their input schemas and descriptions.
+
+## Conventions
+
+- Select a workspace with `?workspace=name` on **each** request. Without it the
+  normal server uses `default`. Workspace data is separate; connection preferences
+  and the list of workspaces are shared across the application home.
+- Send `X-AgentHaven-Agent: worker` to act as that agent. Names are 1–100 ASCII
+  letters, digits, `_`, `.`, `-` or `@`. Omitting the header acts as the dashboard
+  human (`you` by default). Even a header containing `you` is still an agent
+  request for the connection/quarantine HTTP guards. This is a local actor selector,
+  not authentication for an internet-facing service.
+- Bodies are JSON objects; send `Content-Type: application/json` for nonempty
+  POST/PUT/PATCH bodies. The limit is 1 MB. GET filters use query parameters.
+  POST success normally returns **201**, other route success **200**. SSE is
+  different. Unsupported methods on a known path return **405** with `Allow`.
+- Read a task's `version` before PATCH or DELETE. PATCH takes `version` in its
+  body; DELETE uses `?version=N` (or `&version=N` after a workspace query).
+  On **409**, inspect `current` when present, reread and reconsider the change.
+  Other operations can also return 409 for ownership, dependencies or review rules;
+  do not blindly retry a refused action.
+- Store errors normally return `{ "error": "message", "code": "CONFLICT",
+  "current": { ... } }`, with optional fields omitted. INVALID/BROKEN_CONFIG map
+  to **400**, NOT_FOUND to **404**, CONFLICT to **409**; unexpected errors map to
+  **500**. Early HTTP errors may contain only `error` (for example Host/Origin,
+  invalid actor, malformed body, **413** body too large or **415** content type).
+- The server listens on **127.0.0.1**. Host must be `127.0.0.1:<port>` or
+  `localhost:<port>`. Non-GET requests with an Origin must match one of those
+  HTTP origins; the current Origin guard does not reject cross-origin GETs.
+  Keep the API local. Do not disable the guards or expose it through a public proxy.
+
+## Routes
+
+`:id` is a task, note, proposal or client identifier, as described by the row.
+Identifiers in these paths use letters, digits, `_` and `-`.
+**Agent** means the endpoint accepts agent requests, subject to Store ownership,
+leases, dependencies, authority and review checks; it does not mean unrestricted
+write permission. **Human HTTP** means omit the actor header. **Authority** means
+a Store-recognized human or lead. Human-only repository/check settings are not
+granted merely by becoming lead. Fields below are the important inputs, not new
+HTTP schemas; existing Store validation remains authoritative.
+
+| Method | Path | Purpose and caller | Inputs / matching MCP tool |
+| --- | --- | --- | --- |
+| `GET` | `/api/connections` | Inspect detected clients and connection preferences; Agent | None; no MCP equivalent |
+| `POST` | `/api/connections` | Install one/all client configurations; Human HTTP | `client` or `all: true`; no MCP equivalent |
+| `DELETE` | `/api/connections/:id` | Uninstall client configuration; Human HTTP | Client id in path; no MCP equivalent |
+| `PATCH` | `/api/connections` | Enable/disable automatic connection; Human HTTP | `auto` (`false` disables); no MCP equivalent |
+| `GET` | `/api/tasks` | List tasks; Agent | Query `status`, `assignee`; [`list_tasks`](../src/mcp.js) |
+| `POST` | `/api/tasks` | Create task; Agent | `title`, optional `description`, `files`, `dependsOn`, `priority`, `skills`, `criteria`, `review`, `budget`, `parent`, `reviewsRequired`, `reviewer`; [`create_task`](../src/mcp.js) |
+| `GET` | `/api/tasks/next` | Preview next available task without claiming; Agent | None; [`next_task`](../src/mcp.js) with `claim: false` |
+| `POST` | `/api/tasks/next` | Select and normally claim next task; Agent | `claim` defaults true, optional `skills`; [`next_task`](../src/mcp.js) (MCP claim default differs) |
+| `GET` | `/api/tasks/:id` | Read task plus lessons; Agent | Task id; [`get_task`](../src/mcp.js) |
+| `PATCH` | `/api/tasks/:id` | Update task under ownership rules; Agent | `version`, changed task fields such as `title`, `status`, `assignee`, `blockedReason`; [`update_task`](../src/mcp.js) |
+| `DELETE` | `/api/tasks/:id` | Delete task under Store rules; Agent | Query `version`; [`delete_task`](../src/mcp.js) |
+| `POST` | `/api/tasks/:id/claim` | Claim task plus lessons; Agent | Empty object; [`claim_task`](../src/mcp.js) |
+| `GET` | `/api/guard` | Read guard findings; Agent | Query `limit` (default50); no MCP equivalent |
+| `POST` | `/api/notes/:id/release` | Release quarantined note; Human HTTP and Store human | Empty object; no MCP equivalent |
+| `POST` | `/api/notes/:id/remove` | Remove quarantined note; Human HTTP and Store human | Empty object; no MCP equivalent |
+| `GET` | `/api/inbox` | Read messages, questions and reviews; Agent | Query `markRead=false` avoids advancing inbox cursor; [`inbox`](../src/mcp.js) |
+| `POST` | `/api/messages` | Send message; Agent | `to`, `body`, optional `task`; [`send_message`](../src/mcp.js) |
+| `GET` | `/api/tasks/:id/context` | Read task context plus lessons; Agent | Task id; [`get_context`](../src/mcp.js) |
+| `POST` | `/api/tasks/:id/questions` | Ask question, blocking holder's task; Agent | `question`, optional `to` (default`anyone`); [`ask_question`](../src/mcp.js) |
+| `POST` | `/api/tasks/:id/answers` | Answer open question; Agent subject to question rules | `answer`, optional `question` id; [`answer_question`](../src/mcp.js) |
+| `POST` | `/api/tasks/:id/split` | Split into subtasks; Agent under task rules | `parts` array, optional `sequential`; [`split_task`](../src/mcp.js) |
+| `POST` | `/api/tasks/:id/resolve` | Resolve escalation; Authority | Optional `note`; [`resolve_escalation`](../src/mcp.js) |
+| `POST` | `/api/lead` | Take/appoint lead; Authority, or eligible self in agents-only mode | Optional `agent`; [`take_lead`](../src/mcp.js) |
+| `PATCH` | `/api/mode` | Change agents-only mode; Authority | Boolean `agentsOnly`; no MCP equivalent |
+| `PUT` | `/api/goal` | Set/clear shared goal; Authority | `text`, optional `doneWhen`; [`set_goal`](../src/mcp.js) |
+| `GET` | `/api/dreams` | Read settings and recent dreams; Agent | Query `limit` (default10); [`list_dreams`](../src/mcp.js) for dream list |
+| `POST` | `/api/dreams` | Run heuristic dream; Agent | Empty object; no direct MCP equivalent |
+| `GET` | `/api/dreams/digest` | Read digest; Agent | Optional query `since` cursor; [`dream_digest`](../src/mcp.js) |
+| `POST` | `/api/dreams/submit` | Record dream proposals; Agent | `summary`, `proposals`; [`submit_dream`](../src/mcp.js) |
+| `PATCH` | `/api/dreams/settings` | Configure dreaming; Agent | `autoApply`, `agentTask`, `everyHours` (0 disables; see `src/dream.js`); no MCP equivalent |
+| `GET` | `/api/dreams/prompt` | Read dreamer prompt; Agent | None; no MCP equivalent |
+| `POST` | `/api/dreams/proposals/:id/apply` | Apply proposal; Authority or internal dreamer; flagged proposals require Store human | Proposal id; empty object; no MCP equivalent |
+| `POST` | `/api/dreams/proposals/:id/dismiss` | Dismiss proposal; Authority | Optional `reason`; no MCP equivalent |
+| `POST` | `/api/tasks/:id/handoff` | Hand task to another agent/board; Agent under task rules | `summary`, optional `to`, `nextSteps`; [`handoff_task`](../src/mcp.js) |
+| `POST` | `/api/tasks/:id/progress` | Record progress and renew claim; task holder | `progress`, `message`, `usage` (`tokens`, `costUsd`), `metrics`; [`report_progress`](../src/mcp.js) |
+| `POST` | `/api/tasks/:id/criteria` | Tick/untick acceptance criterion; Agent under task rules | `criterion` id/1-based number/text, `done`; [`check_criterion`](../src/mcp.js) |
+| `POST` | `/api/tasks/:id/submit` | Submit owned task for review; holder | `summary`, `verification`, optional `reviewer`; [`submit_for_review`](../src/mcp.js) |
+| `POST` | `/api/tasks/:id/worktree` | Create task worktree/branch; holder | Empty object; [`create_worktree`](../src/mcp.js) |
+| `POST` | `/api/tasks/:id/scope` | Check changed-file scope; Agent | Optional `dir`; [`check_scope`](../src/mcp.js) |
+| `POST` | `/api/tasks/:id/checks` | Start configured checks; Agent under check rules | Empty object; [`run_checks`](../src/mcp.js) |
+| `GET` | `/api/radar` | Inspect branch file conflicts; Agent | None; [`conflict_radar`](../src/mcp.js) |
+| `GET` | `/api/code` | Read repository/check settings; Agent | None; no MCP equivalent |
+| `PUT` | `/api/code/repo` | Configure repository; Store human | Absolute `dir`, optional `base`; see `src/git.js`; no MCP equivalent |
+| `PUT` | `/api/code/checks` | Configure commands/timeout; Store human | `checks` array of `{name, command, timeoutSec}`, optional `protectedPaths`; see `src/checks.js`; no MCP equivalent |
+| `POST` | `/api/tasks/:id/review` | Approve/request changes; eligible reviewer other than author | `approve`, `comment` required for rejection; [`review_task`](../src/mcp.js) |
+| `POST` | `/api/tasks/:id/comments` | Add task comment; Agent | `body`; [`comment_task`](../src/mcp.js) |
+| `GET` | `/api/notes` | Search visible notes; Agent | Query `q`; [`search_notes`](../src/mcp.js) |
+| `POST` | `/api/notes` | Save shared note through guard; Agent | `title`, `body`, optional `tags`, `scope`; [`add_note`](../src/mcp.js) |
+| `GET` | `/api/claims` | Read active file claims; Agent | None; [`file_claims`](../src/mcp.js) |
+| `GET` | `/api/agents` | List agents and presence; Agent | None; [`list_agents`](../src/mcp.js) |
+| `POST` | `/api/agents` | Register actor metadata; Agent | `kind`, `vendor`, `model`, `skills`, `description`; [`register_agent`](../src/mcp.js) |
+| `POST` | `/api/heartbeat` | Renew actor's claims/presence; Agent | Optional `status`; [`heartbeat`](../src/mcp.js) |
+| `GET` | `/api/stats` | Read board totals; Agent | None; [`board_summary`](../src/mcp.js) |
+| `GET` | `/api/events` | Read changes since cursor; Agent | Query `since` (default0), `limit` (default100); [`events`](../src/mcp.js) |
+| `GET` | `/api/workspaces` | List application workspaces; Agent | None; no MCP equivalent |
+| `GET` | `/api/activity` | Read recent activity; Agent | Query `limit` (default50); [`recent_activity`](../src/mcp.js) |
+| `GET` | `/api/workboard` | Inspect linked folder and instructions; Agent | None; no MCP equivalent |
+| `POST` | `/api/workboard` | Link/create folder and start sync; Agent | Absolute `dir`; no MCP equivalent |
+| `DELETE` | `/api/workboard` | Stop sync and unlink folder; Agent | Empty body; no MCP equivalent |
+| `GET` | `/api/stream` | Subscribe to workspace changes; Agent | SSE, `change` events and keepalive comments; no MCP equivalent |
+
+Connection writes change actual client configuration. Repository/check settings
+can cause local processes to run later. Use a scratch application home for
+experiments. A successful submit/check-start response is not a passing check
+receipt or a completed review. Protected paths still require a human reviewer;
+self-review is refused.
+
+## A scratch task cycle with curl
+
+Run these from the repository root in a shell with Node.js and curl installed.
+Start an isolated server in a separate terminal, keeping the printed directory
+until the server is stopped:
+
+```sh
+export AGENTHAVEN_HOME="$(mktemp -d)"
+npm run serve
+```
+
+In another terminal, select the workspace and actor. JSON responses contain
+generated ids/timestamps; capture the id rather than copying an example id.
+
+```sh
+BASE='http://127.0.0.1:4777'
+API="$BASE/api"
+
+# 1. Create a task in a fresh workspace.
+TASK_ID=$(curl --fail-with-body -sS -X POST "$API/tasks?workspace=api-example" \
+  -H 'X-AgentHaven-Agent: worker' -H 'Content-Type: application/json' \
+  -d '{"title":"Check the HTTP example","review":true}' \
+  | node -pe 'JSON.parse(require("node:fs").readFileSync(0,"utf8")).id')
+
+# 2. Claim the next available task. On this fresh workspace it is TASK_ID.
+curl --fail-with-body -sS -X POST "$API/tasks/next?workspace=api-example" \
+  -H 'X-AgentHaven-Agent: worker' -H 'Content-Type: application/json' -d '{"claim":true}'
+
+# 3. Report progress as its holder.
+curl --fail-with-body -sS -X POST "$API/tasks/$TASK_ID/progress?workspace=api-example" \
+  -H 'X-AgentHaven-Agent: worker' -H 'Content-Type: application/json' \
+  -d '{"progress":50,"message":"Exercising the documented task cycle"}'
+
+# 4. Ask a human; the task becomes blocked until the question is answered.
+curl --fail-with-body -sS -X POST "$API/tasks/$TASK_ID/questions?workspace=api-example" \
+  -H 'X-AgentHaven-Agent: worker' -H 'Content-Type: application/json' \
+  -d '{"to":"humans","question":"Should this scratch task stop at review?"}'
+
+# 5. In this isolated example, answer as the dashboard human (no actor header).
+curl --fail-with-body -sS -X POST "$API/tasks/$TASK_ID/answers?workspace=api-example" \
+  -H 'Content-Type: application/json' -d '{"answer":"Yes, stop at review."}'
+
+# 6. Submit, providing what was actually verified. This does not approve it.
+curl --fail-with-body -sS -X POST "$API/tasks/$TASK_ID/submit?workspace=api-example" \
+  -H 'X-AgentHaven-Agent: worker' -H 'Content-Type: application/json' \
+  -d '{"summary":"Exercised the scratch HTTP cycle","verification":"Created, claimed, reported progress, asked and answered using these curl calls."}'
+```
+
+The final response should have `status: "review"`, not `done`. This example
+simulates both local actors; it is not an independent human review. Stop the
+scratch server with Ctrl-C, then remove its temporary application home if no
+longer needed. For a linked code repository, submit/check/approval have additional
+commit, scope and receipt gates; the scratch cycle does not bypass those gates.
+
+## Keeping the reference current
+
+Run `npm run lint && npm test`. `test/api-reference.test.js` compares the route
+patterns in `src/server.js` with the method/path rows above, and checks the
+separately handled SSE endpoint. It catches missing routes, not inaccurate field
+descriptions: changes to Store permissions or request fields still need review.
