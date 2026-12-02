@@ -63,6 +63,10 @@ const COMMANDS = [
   ['note <title> | <text>', 'save a decision or convention to project memory'],
 ];
 
+const COMMAND_SYNTAX = Object.fromEntries(COMMANDS.map(([cmd]) => [cmd.split(/\s+/)[0], cmd]));
+COMMAND_SYNTAX.uncheck = 'uncheck <task> <criterion number>';
+COMMAND_SYNTAX.finish = COMMAND_SYNTAX.done;
+
 // ---- rendering ---------------------------------------------------------------
 
 function renderBoard(store, { results = [] } = {}) {
@@ -225,8 +229,8 @@ function inboxLines(text) {
     .filter((l) => l && !l.startsWith('<!--') && !l.startsWith('_'));
 }
 
-function resolveTask(store, ref) {
-  if (!ref) throw new Error('give a task id');
+function resolveTask(store, ref, hint) {
+  if (!ref) throw new Error(hint ? `give a task id: write "${hint}"` : 'give a task id');
   const bare = ref.replace(/^`|`$/g, '').replace(/^#/, '');
   const tasks = store.listTasks();
   const exact = tasks.find((t) => t.id === bare);
@@ -302,9 +306,10 @@ function applyCommand(store, raw) {
   const rest = restRaw.trim();
   const [first = '', ...more] = rest.split(/\s+/);
   const after = rest.slice(first.length).trim();
-  const task = () => resolveTask(store, first);
+  const cmd = verb.toLowerCase();
+  const task = () => resolveTask(store, first, COMMAND_SYNTAX[cmd]);
   try {
-    switch (verb.toLowerCase()) {
+    switch (cmd) {
       case 'hello': case 'register': {
         const fields = Object.fromEntries(rest.split(/\s+/).filter((p) => p.includes('=')).map((p) => { const i = p.indexOf('='); return [p.slice(0, i).toLowerCase(), p.slice(i + 1)]; }));
         const a = store.registerAgent({ actor, kind: fields.kind, vendor: fields.vendor, model: fields.model, skills: fields.skills ? fields.skills.split(',') : undefined });
