@@ -797,6 +797,58 @@ test('workboard: comment, ask and answer without text (or ask with only @name) r
   assert.equal(s.getTask(task.id).comments.length, 1);
 });
 
+test('workboard: missing titles in new/add return syntax hints without creating tasks', () => {
+  const s = tmpStore();
+  const dir = tmpDir('ah-wb-new-title-');
+  const file = path.join(dir, wb.BOARD);
+  wb.syncOnce(s, dir);
+  const run = (line) => {
+    fs.appendFileSync(file, `${line}\n`);
+    return wb.syncOnce(s, dir).results[0];
+  };
+  for (const command of ['new', 'new   ', 'add', 'new P0', 'new P1', 'new P2', 'new P3', 'add p1', 'new [files: src/]', 'new P1 [review]']) {
+    const result = run(`codex: ${command}`);
+    assert.equal(result.ok, false, command);
+    assert.equal(result.message, 'write "new [P0-P3] <title> [files: a.js, src/] [after: <task>] [skills: review] [criteria: x; y] [review]"', command);
+    assert.equal(s.listTasks().length, 0, `${command} must not create a task`);
+  }
+  const invalidPriority = run('codex: new P9 Draft');
+  assert.equal(invalidPriority.ok, false);
+  assert.equal(invalidPriority.message, 'priority must be P0 (urgent) to P3 (low)');
+  assert.equal(s.listTasks().length, 0);
+  assert.equal(run('codex: new P1 Draft [files: src/] [criteria: reads clearly]').ok, true);
+  assert.equal(run('codex: add Another draft').ok, true);
+  const [first, second] = s.listTasks();
+  assert.equal(first.title, 'Draft');
+  assert.equal(first.priority, 1);
+  assert.deepEqual(first.files, ['src']);
+  assert.equal(first.criteria[0].text, 'reads clearly');
+  assert.equal(second.title, 'Another draft');
+  assert.equal(second.priority, 2);
+});
+
+test('workboard: missing titles in note return syntax hints without creating notes', () => {
+  const s = tmpStore();
+  const dir = tmpDir('ah-wb-note-title-');
+  const file = path.join(dir, wb.BOARD);
+  wb.syncOnce(s, dir);
+  const run = (line) => {
+    fs.appendFileSync(file, `${line}\n`);
+    return wb.syncOnce(s, dir).results[0];
+  };
+  for (const command of ['note', 'note   ', 'note | text', 'note |', 'note  |  text | more']) {
+    const result = run(`codex: ${command}`);
+    assert.equal(result.ok, false, command);
+    assert.equal(result.message, 'write "note <title> | <text>"', command);
+    assert.equal(s.listNotes().length, 0, `${command} must not save a note`);
+  }
+  assert.equal(run('codex: note Headings | Use sentence case').ok, true);
+  assert.equal(run('codex: note Standalone title').ok, true);
+  assert.deepEqual(s.listNotes().map((note) => [note.title, note.body]), [
+    ['Headings', 'Use sentence case'], ['Standalone title', 'Standalone title'],
+  ]);
+});
+
 test('workboard: split and reject without text return syntax hints and leave the board unchanged (#294)', () => {
   const s = tmpStore();
   const dir = tmpDir('ah-wb-split-reject-');

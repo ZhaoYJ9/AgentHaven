@@ -381,7 +381,12 @@ function applyCommand(store, raw) {
         store.comment(id, { actor, body: after });
         return { ok: true, message: 'comment added' };
       }
-      case 'new': case 'add': { const t = store.createTask({ ...parseNew(rest), actor }); return { ok: true, message: `created ${t.id} (P${t.priority})` }; }
+      case 'new': case 'add': {
+        const parsed = parseNew(rest);
+        if (!parsed.title) throw new Error('write "new [P0-P3] <title> [files: a.js, src/] [after: <task>] [skills: review] [criteria: x; y] [review]"');
+        const t = store.createTask({ ...parsed, actor });
+        return { ok: true, message: `created ${t.id} (P${t.priority})` };
+      }
       case 'inbox': {
         const r = store.inbox({ actor });
         const bits = [
@@ -442,6 +447,7 @@ function applyCommand(store, raw) {
       }
       case 'note': {
         const [title, ...body] = rest.split('|');
+        if (!title.trim()) throw new Error('write "note <title> | <text>"');
         store.addNote({ title: title.trim(), body: body.join('|').trim() || title.trim(), actor });
         return { ok: true, message: 'note saved' };
       }
