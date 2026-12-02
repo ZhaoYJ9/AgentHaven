@@ -193,7 +193,7 @@ Refused example and actual result:
 
 ```text
 codex: split <task>
-✗ codex: split <task> — parts must be a list of 1 to 20 subtasks
+✗ codex: split <task> — write "split <task> [seq] <part 1>; <part 2>; ..."
 ```
 
 ## Do work
@@ -456,6 +456,8 @@ gemini: reject <task> clarify Setup
 Refused example and actual result:
 
 ```text
+you: reject <task>
+✗ you: reject <task> — write "reject <task> <what must change>"
 codex: reject <task> clarify Setup
 ✗ codex: reject <task> clarify Setup — task is doing, not in review
 ```

@@ -46,7 +46,7 @@ test('Inbox review requires verification; reject requires a reason and a differe
   assert.deepEqual(results.map((r) => r.ok), [false, false, false]);
   assert.match(results[0].message, /own work/);
   assert.match(results[1].message, /own work/);
-  assert.match(results[2].message, /comment/i);
+  assert.equal(results[2].message, 'write "reject <task> <what must change>"');
   assert.equal(store.getTask(task.id).status, 'review');
 
   results = run(`reviewer: reject ${short} missing permission test`);
