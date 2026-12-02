@@ -59,20 +59,20 @@ HTTP schemas; existing Store validation remains authoritative.
 | `PATCH` | `/api/tasks/:id` | Update task under ownership rules; Agent | `version`, changed task fields such as `title`, `status`, `assignee`, `blockedReason`; [`update_task`](../src/mcp.js) |
 | `DELETE` | `/api/tasks/:id` | Delete task under Store rules; Agent | Query `version`; [`delete_task`](../src/mcp.js) |
 | `POST` | `/api/tasks/:id/claim` | Claim task plus lessons; Agent | Empty object; [`claim_task`](../src/mcp.js) |
-| `GET` | `/api/guard` | Read guard findings; Agent | Query `limit` (default50); no MCP equivalent |
+| `GET` | `/api/guard` | Read guard findings; Agent | Query `limit` (default 50); no MCP equivalent |
 | `POST` | `/api/notes/:id/release` | Release quarantined note; Human HTTP and Store human | Empty object; no MCP equivalent |
 | `POST` | `/api/notes/:id/remove` | Remove quarantined note; Human HTTP and Store human | Empty object; no MCP equivalent |
 | `GET` | `/api/inbox` | Read messages, questions and reviews; Agent | Query `markRead=false` avoids advancing inbox cursor; [`inbox`](../src/mcp.js) |
 | `POST` | `/api/messages` | Send message; Agent | `to`, `body`, optional `task`; [`send_message`](../src/mcp.js) |
 | `GET` | `/api/tasks/:id/context` | Read task context plus lessons; Agent | Task id; [`get_context`](../src/mcp.js) |
-| `POST` | `/api/tasks/:id/questions` | Ask question, blocking holder's task; Agent | `question`, optional `to` (default`anyone`); [`ask_question`](../src/mcp.js) |
+| `POST` | `/api/tasks/:id/questions` | Ask question, blocking holder's task; Agent | `question`, optional `to` (default `anyone`); [`ask_question`](../src/mcp.js) |
 | `POST` | `/api/tasks/:id/answers` | Answer open question; Agent subject to question rules | `answer`, optional `question` id; [`answer_question`](../src/mcp.js) |
 | `POST` | `/api/tasks/:id/split` | Split into subtasks; Agent under task rules | `parts` array, optional `sequential`; [`split_task`](../src/mcp.js) |
 | `POST` | `/api/tasks/:id/resolve` | Resolve escalation; Authority | Optional `note`; [`resolve_escalation`](../src/mcp.js) |
 | `POST` | `/api/lead` | Take/appoint lead; Authority, or eligible self in agents-only mode | Optional `agent`; [`take_lead`](../src/mcp.js) |
 | `PATCH` | `/api/mode` | Change agents-only mode; Authority | Boolean `agentsOnly`; no MCP equivalent |
 | `PUT` | `/api/goal` | Set/clear shared goal; Authority | `text`, optional `doneWhen`; [`set_goal`](../src/mcp.js) |
-| `GET` | `/api/dreams` | Read settings and recent dreams; Agent | Query `limit` (default10); [`list_dreams`](../src/mcp.js) for dream list |
+| `GET` | `/api/dreams` | Read settings and recent dreams; Agent | Query `limit` (default 10); [`list_dreams`](../src/mcp.js) for dream list |
 | `POST` | `/api/dreams` | Run heuristic dream; Agent | Empty object; no direct MCP equivalent |
 | `GET` | `/api/dreams/digest` | Read digest; Agent | Optional query `since` cursor; [`dream_digest`](../src/mcp.js) |
 | `POST` | `/api/dreams/submit` | Record dream proposals; Agent | `summary`, `proposals`; [`submit_dream`](../src/mcp.js) |
@@ -100,9 +100,9 @@ HTTP schemas; existing Store validation remains authoritative.
 | `POST` | `/api/agents` | Register actor metadata; Agent | `kind`, `vendor`, `model`, `skills`, `description`; [`register_agent`](../src/mcp.js) |
 | `POST` | `/api/heartbeat` | Renew actor's claims/presence; Agent | Optional `status`; [`heartbeat`](../src/mcp.js) |
 | `GET` | `/api/stats` | Read board totals; Agent | None; [`board_summary`](../src/mcp.js) |
-| `GET` | `/api/events` | Read changes since cursor; Agent | Query `since` (default0), `limit` (default100); [`events`](../src/mcp.js) |
+| `GET` | `/api/events` | Read changes since cursor; Agent | Query `since` (default 0), `limit` (default 100); [`events`](../src/mcp.js) |
 | `GET` | `/api/workspaces` | List application workspaces; Agent | None; no MCP equivalent |
-| `GET` | `/api/activity` | Read recent activity; Agent | Query `limit` (default50); [`recent_activity`](../src/mcp.js) |
+| `GET` | `/api/activity` | Read recent activity; Agent | Query `limit` (default 50); [`recent_activity`](../src/mcp.js) |
 | `GET` | `/api/workboard` | Inspect linked folder and instructions; Agent | None; no MCP equivalent |
 | `POST` | `/api/workboard` | Link/create folder and start sync; Agent | Absolute `dir`; no MCP equivalent |
 | `DELETE` | `/api/workboard` | Stop sync and unlink folder; Agent | Empty body; no MCP equivalent |
