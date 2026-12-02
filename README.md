@@ -158,6 +158,8 @@ The training-loop reporter is available as [`examples/report_progress.py`](examp
 
 For a five-minute shared-file walkthrough, try [Two agents, one board](examples/two-agents-one-board/README.md). Watch an overlapping claim get refused, then pass the work to the second agent; the included `demo.sh` replays it in temporary folders without MCP or model calls.
 
+[Complete HTTP API reference](docs/api.md): every route, actor and workspace rules, version conflicts, and a tested curl task cycle.
+
 Other routes: `GET /api/tasks`, `GET|PATCH|DELETE /api/tasks/:id`, `POST /api/tasks/:id/{claim,handoff,criteria,submit,review,comments}`, `GET|POST /api/agents`, `POST /api/heartbeat`, `GET /api/events?since=`, `GET /api/stats`, `GET|POST /api/dreams`, `GET /api/dreams/digest`, `POST /api/dreams/submit`, `POST /api/dreams/proposals/:id/{apply,dismiss}`, `PATCH /api/dreams/settings` and the live stream `GET /api/stream`.
 
 ## The Claude Code plugin
