@@ -641,7 +641,7 @@ test('workboard: split seq with no parts is refused and creates nothing', () => 
   };
   const parent = s.createTask({ title: 'Big refactor', actor: 'you' });
   const id = parent.id.slice(5, 11);
-  for (const line of [`codex: split ${id} seq`, `codex: split ${id} SEQ`, `codex: split ${id} Seq   `, `codex: split ${id}`]) {
+  for (const line of [`codex: split ${id} seq`, `codex: split ${id} SEQ`, `codex: split ${id} Seq   `]) {
     const result = run(line);
     assert.equal(result.ok, false, line);
     assert.match(result.message, /parts must be a list of 1 to 20 subtasks/, line);
@@ -815,7 +815,7 @@ test('workboard: split and reject without text return syntax hints and leave the
   assert.equal(emptySplit.message, 'write "split <task> [seq] <part 1>; <part 2>; ..."');
   assert.equal(s.listTasks().length, 1);
 
-  s.submitForReview(task.id, { actor: 'codex', summary: 'ready' });
+  s.submitForReview(task.id, { actor: 'codex', summary: 'ready', verification: 'npm test: ok' });
   const emptyReject = run(`you: reject ${id}`);
   assert.equal(emptyReject.ok, false);
   assert.equal(emptyReject.message, 'write "reject <task> <what must change>"');
