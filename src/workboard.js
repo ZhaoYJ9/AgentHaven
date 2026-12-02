@@ -354,7 +354,12 @@ function applyCommand(store, raw) {
         return { ok: true, message: `waiting for review${r.reviewer ? ` by ${r.reviewer}` : ''}${r.receipt ? `; checks running on ${r.receipt.sha.slice(0, 10)}` : ''}${r.scope && !r.scope.ok ? '; ⚠ scope warning, see inbox' : ''}` };
       }
       case 'approve': { const t = store.reviewTask(task(), { actor, approve: true, comment: after || undefined }); return { ok: true, message: `approved "${t.title}"` }; }
-      case 'reject': { const t = store.reviewTask(task(), { actor, approve: false, comment: after }); return { ok: true, message: `sent back to ${t.assignee}` }; }
+      case 'reject': {
+        const id = task();
+        if (!after) throw new Error('write "reject <task> <what must change>"');
+        const t = store.reviewTask(id, { actor, approve: false, comment: after });
+        return { ok: true, message: `sent back to ${t.assignee}` };
+      }
       case 'handoff': {
         const hm = after.match(/^->\s*(\S+)\s*(.*)$/s);
         if (!hm) throw new Error('write "handoff <task> -> <agent or board> <summary> | <next steps>"');
@@ -410,9 +415,11 @@ function applyCommand(store, raw) {
         return { ok: true, message: `sent to ${mm[1]}` };
       }
       case 'split': {
+        const id = task();
+        if (!after) throw new Error('write "split <task> [seq] <part 1>; <part 2>; ..."');
         const seq = /^seq(\s+|$)/i.test(after);
         const parts = after.replace(/^seq(\s+|$)/i, '').split(';').map((x) => x.trim()).filter(Boolean);
-        const r = store.splitTask(task(), { actor, parts, sequential: seq });
+        const r = store.splitTask(id, { actor, parts, sequential: seq });
         return { ok: true, message: `split into ${r.subtasks.map((c) => c.id).join(', ')}` };
       }
       case 'lead': { const r = store.takeLead({ actor }); return { ok: true, message: `${r.lead} is the lead` }; }

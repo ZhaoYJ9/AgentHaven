@@ -796,3 +796,32 @@ test('workboard: comment, ask and answer without text (or ask with only @name) r
   assert.equal(run(`codex: comment ${id} Updated the heading`).ok, true);
   assert.equal(s.getTask(task.id).comments.length, 1);
 });
+
+test('workboard: split and reject without text return syntax hints and leave the board unchanged (#294)', () => {
+  const s = tmpStore();
+  const dir = tmpDir('ah-wb-split-reject-');
+  const file = path.join(dir, wb.BOARD);
+  wb.syncOnce(s, dir);
+  const run = (line) => {
+    fs.appendFileSync(file, `${line}\n`);
+    return wb.syncOnce(s, dir).results[0];
+  };
+  const task = s.createTask({ title: 'Ship release notes', actor: 'you' });
+  const id = task.id.slice(5, 11);
+  s.claimTask(task.id, { actor: 'codex' });
+
+  const emptySplit = run(`codex: split ${id}`);
+  assert.equal(emptySplit.ok, false);
+  assert.equal(emptySplit.message, 'write "split <task> [seq] <part 1>; <part 2>; ..."');
+  assert.equal(s.listTasks().length, 1);
+
+  s.submitForReview(task.id, { actor: 'codex', summary: 'ready' });
+  const emptyReject = run(`you: reject ${id}`);
+  assert.equal(emptyReject.ok, false);
+  assert.equal(emptyReject.message, 'write "reject <task> <what must change>"');
+  assert.equal(s.getTask(task.id).status, 'review');
+
+  const validReject = run(`you: reject ${id} add migration notes`);
+  assert.equal(validReject.ok, true);
+  assert.equal(s.getTask(task.id).status, 'doing');
+});
