@@ -174,6 +174,8 @@ Refused example and actual result:
 ```text
 codex: new P9 Draft
 ✗ codex: new P9 Draft — priority must be P0 (urgent) to P3 (low)
+codex: new
+✗ codex: new — write "new [P0-P3] <title> [files: a.js, src/] [after: <task>] [skills: review] [criteria: x; y] [review]"
 ```
 
 ### split
@@ -375,7 +377,7 @@ Refused example and actual result:
 
 ```text
 codex: note
-✗ codex: note — title is required
+✗ codex: note — write "note <title> | <text>"
 ```
 
 ## Finish
