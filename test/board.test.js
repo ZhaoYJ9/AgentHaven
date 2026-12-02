@@ -751,3 +751,48 @@ test('setMode only accepts a real boolean, so a typo cannot flip agents-only mod
   assert.equal(s.activity().filter(e => e.action === 'settings.updated').length, 2,
     'only the two valid calls were logged');
 });
+
+test('workboard: comment, ask and answer without text (or ask with only @name) return syntax hints and store nothing', () => {
+  const s = tmpStore();
+  const dir = tmpDir('ah-wb-syntax-');
+  const file = path.join(dir, wb.BOARD);
+  wb.syncOnce(s, dir);
+  const run = (line) => {
+    fs.appendFileSync(file, `${line}\n`);
+    return wb.syncOnce(s, dir).results[0];
+  };
+  const task = s.createTask({ title: 'Document workboard commands', actor: 'you' });
+  const id = task.id.slice(5, 11);
+  s.claimTask(task.id, { actor: 'codex' });
+
+  const emptyComment = run(`codex: comment ${id}`);
+  assert.equal(emptyComment.ok, false);
+  assert.equal(emptyComment.message, 'write "comment <task> <text>"');
+  assert.equal(s.getTask(task.id).comments.length, 0);
+
+  for (const line of [`codex: ask ${id}`, `codex: ask ${id} @gemini`, `codex: ask ${id} @`]) {
+    const res = run(line);
+    assert.equal(res.ok, false, line);
+    assert.equal(res.message, 'write "ask <task> [@agent|@humans] <question>"', line);
+    assert.equal(s.getTask(task.id).questions.length, 0, `${line} must not store a question`);
+    assert.equal(s.getTask(task.id).status, 'doing', `${line} must not block the task`);
+  }
+
+  const emptyAnswerNoQ = run(`you: answer ${id}`);
+  assert.equal(emptyAnswerNoQ.ok, false);
+  assert.equal(emptyAnswerNoQ.message, 'write "answer <task> <answer>"');
+
+  assert.equal(run(`codex: ask ${id} @gemini Which heading?`).ok, true);
+  assert.equal(s.getTask(task.id).status, 'blocked');
+
+  const emptyAnswerOpenQ = run(`gemini: answer ${id}`);
+  assert.equal(emptyAnswerOpenQ.ok, false);
+  assert.equal(emptyAnswerOpenQ.message, 'write "answer <task> <answer>"');
+  assert.equal(s.getTask(task.id).questions[0].answer, null);
+  assert.equal(s.getTask(task.id).status, 'blocked');
+
+  assert.equal(run(`gemini: answer ${id} Use Setup`).ok, true);
+  assert.equal(s.getTask(task.id).status, 'doing');
+  assert.equal(run(`codex: comment ${id} Updated the heading`).ok, true);
+  assert.equal(s.getTask(task.id).comments.length, 1);
+});

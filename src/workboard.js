@@ -370,7 +370,12 @@ function applyCommand(store, raw) {
         store.updateTask(id, { version: t.version, status: 'blocked', blockedReason: after || 'blocked', actor });
         return { ok: true, message: 'blocked' };
       }
-      case 'comment': { store.comment(task(), { actor, body: after }); return { ok: true, message: 'comment added' }; }
+      case 'comment': {
+        const id = task();
+        if (!after) throw new Error('write "comment <task> <text>"');
+        store.comment(id, { actor, body: after });
+        return { ok: true, message: 'comment added' };
+      }
       case 'new': case 'add': { const t = store.createTask({ ...parseNew(rest), actor }); return { ok: true, message: `created ${t.id} (P${t.priority})` }; }
       case 'inbox': {
         const r = store.inbox({ actor });
@@ -384,11 +389,20 @@ function applyCommand(store, raw) {
         return { ok: true, message: r.count ? `${r.count} item(s) — ${bits.join(' · ').slice(0, 900)}` : 'nothing new' };
       }
       case 'ask': {
+        const id = task();
         const am = after.match(/^@(\S+)\s+(.+)$/s);
-        const q = store.askQuestion(task(), { actor, to: am ? am[1] : 'anyone', question: am ? am[2] : after });
+        if (!after || (after.startsWith('@') && !am)) {
+          throw new Error('write "ask <task> [@agent|@humans] <question>"');
+        }
+        const q = store.askQuestion(id, { actor, to: am ? am[1] : 'anyone', question: am ? am[2] : after });
         return { ok: true, message: `asked ${q.to}; the answer will show in your inbox` };
       }
-      case 'answer': { const r = store.answerQuestion(task(), { actor, answer: after }); return { ok: true, message: `answered ${r.question.from}` }; }
+      case 'answer': {
+        const id = task();
+        if (!after) throw new Error('write "answer <task> <answer>"');
+        const r = store.answerQuestion(id, { actor, answer: after });
+        return { ok: true, message: `answered ${r.question.from}` };
+      }
       case 'msg': case 'message': case 'tell': {
         const mm = rest.match(/^@(\S+)\s+(.+)$/s);
         if (!mm) throw new Error('write "msg @name text" (or @humans, @everyone, @skill:x)');
