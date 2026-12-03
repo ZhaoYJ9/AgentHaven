@@ -877,3 +877,35 @@ test('workboard: split and reject without text return syntax hints and leave the
   assert.equal(validReject.ok, true);
   assert.equal(s.getTask(task.id).status, 'doing');
 });
+
+test('workboard: task commands without a task id include command syntax (#299)', () => {
+  const s = tmpStore();
+  const dir = tmpDir('ah-wb-missing-task-');
+  const file = path.join(dir, wb.BOARD);
+  wb.syncOnce(s, dir);
+  const run = (line) => {
+    fs.appendFileSync(file, `${line}\n`);
+    return wb.syncOnce(s, dir).results[0];
+  };
+  const cases = [
+    ['claim', 'give a task id: write "claim <task>"'],
+    ['progress', 'give a task id: write "progress <task> 40% [message] | tokens=12000 cost=0.03 loss=0.41"'],
+    ['block', 'give a task id: write "block <task> <reason>"'],
+    ['approve', 'give a task id: write "approve <task> [comment]"'],
+    ['done', 'give a task id: write "done <task> <summary> | verified: <how>"'],
+    ['finish', 'give a task id: write "done <task> <summary> | verified: <how>"'],
+    ['ask', 'give a task id: write "ask <task> [@agent|@humans] <question>"'],
+    ['answer', 'give a task id: write "answer <task> <answer>"'],
+    ['split', 'give a task id: write "split <task> [seq] <part 1>; <part 2>; ..."'],
+    ['scope', 'give a task id: write "scope <task>"'],
+    ['resolve', 'give a task id: write "resolve <task> [decision]"'],
+    ['worktree', 'give a task id: write "worktree <task>"'],
+    ['checks', 'give a task id: write "checks <task>"'],
+    ['uncheck', 'give a task id: write "uncheck <task> <criterion number>"'],
+  ];
+  for (const [command, expected] of cases) {
+    const result = run(`codex: ${command}`);
+    assert.equal(result.ok, false, command);
+    assert.equal(result.message, expected, command);
+  }
+});
