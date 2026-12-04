@@ -30,7 +30,7 @@ its secret. `GET /api/webhooks` also shows delivery counts per webhook.
 
 | Field | Meaning |
 | --- | --- |
-| `url` | Where to POST. `http://` or `https://`, no user name or password in it. |
+| `url` | Where to POST. `http://` or `https://`, no user name or password in it, and no key or token either: a URL in which [Guard](guard.md) finds a secret is refused, because every delivery is signed instead. |
 | `events` | Activity-log actions: exact (`task.done`), a group (`task.*`) or `*` (default). |
 | `allowRemote` | `true` to allow a host other than this computer. See below. |
 | `enabled` | `false` pauses the webhook. |

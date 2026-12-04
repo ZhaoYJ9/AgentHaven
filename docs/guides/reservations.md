@@ -18,6 +18,13 @@ about to refactor `src/api/`, keep off for an hour". It always ends by itself.
 
 - **Paths** are files or folders relative to the repository. A folder covers
   everything in it.
+  They are read like a task's files: `\` and `/` are the same, `./` and `a/../`
+  are resolved, an absolute path inside the repository or a task worktree
+  becomes relative, and on Windows and macOS `src/Api.js` and `src/api.js` are
+  one file. A path outside the project is refused.
+- A path or glob with a key or token in it, or one that reads like an
+  instruction to other agents, is refused ([Guard](guard.md)): the names are
+  shown to every agent.
 - **Globs**: `**` spans folders, `*` stays inside one folder, `?` is one
   character. They are matched in linear time, whatever the pattern.
 - **`ttlMinutes`** is 1 to 480 (default 30). Calling `reserve_files` again

@@ -11,8 +11,11 @@
 // a task's criteria gets them back: only a person takes one off a task.
 const { Store, ConflictError, ValidationError } = require('./store');
 const { DEFAULT_HOURS } = require('./stale');
+const guard = require('./guard');
 
 const MAX_DOD = 20;
+// Guard marks text that reads like an instruction when an agent creates the task; the criterion is still the same one.
+const plain = (text) => (typeof text === 'string' && text.startsWith(guard.MARK) ? text.slice(guard.MARK.length) : text);
 
 function getPolicy(store) {
   const s = store.getSettings();
@@ -27,13 +30,17 @@ function numberIn(value, field, max) {
 
 function setPolicy(store, changes = {}, actor = 'you') {
   const next = {};
+  const findings = [];
   if (changes.dod !== undefined) {
     if (!Array.isArray(changes.dod)) throw new ValidationError('dod must be a list of text');
     if (changes.dod.length > MAX_DOD) throw new ValidationError(`the Definition of Done has at most ${MAX_DOD} items`);
     next.dod = [...new Set(changes.dod.map((item) => {
       if (typeof item !== 'string' || !item.trim()) throw new ValidationError('each Definition of Done item must be text');
       if (item.length > 500) throw new ValidationError('a Definition of Done item is too long (max 500)');
-      return item.trim();
+      // Every new task carries these lines to every agent: a secret is taken out before it is stored.
+      const seen = guard.inspect(item.trim());
+      if (seen.secrets.length) findings.push({ where: 'policy.dod', secrets: seen.secrets, injection: [] });
+      return seen.text;
     }))];
   }
   if (changes.staleHours !== undefined) next.staleHours = numberIn(changes.staleHours, 'staleHours', 8760);
@@ -41,6 +48,7 @@ function setPolicy(store, changes = {}, actor = 'you') {
   if (!Object.keys(next).length) throw new ValidationError('nothing to change: give dod, staleHours or archiveDays');
   if (!Store.isHuman(store.read(), actor)) throw new ConflictError('only a human changes the board policy (Definition of Done, staleHours, archiveDays)');
   store.setSettings(next, actor);
+  if (findings.length) store.recordGuard(actor, findings, null);
   return getPolicy(store);
 }
 
@@ -48,14 +56,14 @@ function setPolicy(store, changes = {}, actor = 'you') {
 function withDod(dod, criteria) {
   if (!dod.length) return criteria;
   if (criteria !== undefined && !Array.isArray(criteria)) return criteria; // the store refuses it with its own message
-  const own = (criteria || []).filter((c) => !dod.includes(typeof c === 'string' ? c.trim() : c?.text));
+  const own = (criteria || []).filter((c) => !dod.map(plain).includes(plain(typeof c === 'string' ? c.trim() : c?.text)));
   return [...dod, ...own];
 }
 
 function mark(store, ids, dod) {
   return store.withLock((data) => {
     const tasks = ids.map((id) => data.tasks.find((t) => t.id === id)).filter(Boolean);
-    for (const t of tasks) for (const c of t.criteria) if (dod.includes(c.text)) c.dod = true;
+    for (const t of tasks) for (const c of t.criteria) if (dod.includes(c.text) || dod.includes(plain(c.text))) c.dod = true;
     return tasks;
   });
 }

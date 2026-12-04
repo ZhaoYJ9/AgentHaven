@@ -183,13 +183,13 @@ function createServer({ store, dataDir, human = 'you', onError = () => {}, dream
       link(a.s, dir);
       return { dir, linked: true, instructions: workboard.agentInstructions(dir) };
     }],
-    ['PATCH', /^\/api\/workboard$/, (q, b, a) => a.s.setInboxHuman({ actor: a.actor, on: b.inboxHuman })],
+    ['PATCH', /^\/api\/workboard$/, (q, b, a) => { person(a, 'decides whether "you:" lines in WORKBOARD.md act as the human'); return a.s.setInboxHuman({ actor: a.actor, on: b.inboxHuman }); }],
     ['DELETE', /^\/api\/workboard$/, (q, b, a) => { a.s.setSettings({ workboardDir: null }, a.actor); link(a.s, null); return { linked: false }; }],
     ['GET', /^\/api\/search$/, (q, b, a) => board.searchTasks(a.s, { query: q.get('q') ?? undefined, status: q.get('status') || undefined, limit: q.get('limit') ?? undefined, notes: q.get('notes') ?? undefined })],
     ['GET', /^\/api\/brief$/, (q, b, a) => board.brief(a.s, { actor: a.actor, markSeen: a.asAgent && q.get('peek') !== 'true' })],
     ['GET', /^\/api\/templates$/, (q, b, a) => board.listTemplates(a.s)],
-    ['PUT', /^\/api\/templates\/([\w-]+)$/, (q, b, a, name) => board.setTemplate(a.s, { actor: a.actor, name, template: b })],
-    ['DELETE', /^\/api\/templates\/([\w-]+)$/, (q, b, a, name) => board.setTemplate(a.s, { actor: a.actor, name, template: null })],
+    ['PUT', /^\/api\/templates\/([\w-]+)$/, (q, b, a, name) => { person(a, 'sets task templates'); return board.setTemplate(a.s, { actor: a.actor, name, template: b }); }],
+    ['DELETE', /^\/api\/templates\/([\w-]+)$/, (q, b, a, name) => { person(a, 'removes task templates'); return board.setTemplate(a.s, { actor: a.actor, name, template: null }); }],
     // Reservations, stale work, the archive, links, board policy and webhooks.
     ['GET', /^\/api\/reservations$/, (q, b, a) => reservations.list(a.s, { agent: q.get('agent') || undefined })],
     ['POST', /^\/api\/reservations$/, (q, b, a) => reservations.reserve(a.s, { ...b, actor: a.actor })],
@@ -206,7 +206,7 @@ function createServer({ store, dataDir, human = 'you', onError = () => {}, dream
     ['POST', /^\/api\/webhooks\/([\w-]+)\/test$/, (q, b, a, id) => { person(a, 'tests a webhook'); return (hookers.get(a.s.workspace) || fail('INVALID', 'webhook delivery is off in this server')).ping(id); }],
   ];
   const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
-  // Policy and webhooks are for the person at the dashboard: a request with the agent header is refused, whatever name it carries.
+  // Policy, webhooks, task templates and the "you:" switch are for the person at the dashboard: a request with the agent header is refused, whatever name it carries.
   const person = (a, what) => { if (a.asAgent || a.actor !== human) fail('CONFLICT', `only the person at the dashboard ${what}`); };
 
   // Server-sent events: one "change" message whenever the workspace file changes.

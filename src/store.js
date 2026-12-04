@@ -116,6 +116,8 @@ function defaultDataDir() {
 
 // Names that become object keys (agents, metrics). `__proto__` and friends
 // would reach Object.prototype through a plain object, so they are never names.
+// Settings only a person changes: the lead and other agents never do, through any door.
+const HUMAN_SETTINGS = ['inboxHuman', 'dod', 'staleHours', 'archiveDays', 'webhooks', 'templates'];
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const NAME_FIELDS = new Set(['actor', 'agent', 'name', 'assignee', 'reviewer', 'to']);
 const isReservedKey = (key) => RESERVED_KEYS.has(String(key).trim());
@@ -1357,6 +1359,10 @@ class Store {
   setSettings(changes, actor = 'you') {
     return this.withLock((data) => {
       if (Object.hasOwn(changes || {}, 'inboxHuman') && !Store.isHuman(data, actor)) throw new ConflictError('only a human decides whether "you:" lines in WORKBOARD.md act as the human');
+      // The callers check who may change what; the settings only a person sets are checked here as well,
+      // so no new door (a tool, a route, an Inbox command) can hand them to an agent or the lead by mistake.
+      const personal = HUMAN_SETTINGS.filter((k) => Object.hasOwn(changes || {}, k));
+      if (personal.length && !Store.isHuman(data, actor)) throw new ConflictError(`only a human changes ${personal.join(', ')}`);
       Object.assign(data.settings, changes);
       // Internal bookkeeping (sync cursors) is not activity worth a log line.
       if (actor !== 'agenthaven') Store.log(data, actor, 'settings.updated', this.workspace, Object.keys(changes).join(', '));
@@ -1368,7 +1374,7 @@ class Store {
 require('./guard').install(Store);
 
 module.exports = { ESCALATE_AT, Store, ConflictError, ValidationError, NotFoundError, STATUSES, ACTIVE, AGENT_KINDS, defaultDataDir, overlaps, normFile };
-Object.assign(module.exports, { relFile, relInside, foldCase, isReservedKey, LEASE_MS });
+Object.assign(module.exports, { relFile, relInside, foldCase, isReservedKey, assertPlainPath, LEASE_MS, HUMAN_SETTINGS });
 
 // Reservations, stale-work recovery, the archive, links and the Definition of Done (after the exports: they require this file).
 require('./extensions').install(Store);

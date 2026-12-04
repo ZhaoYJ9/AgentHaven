@@ -327,7 +327,7 @@ function exportCmd(ctx) {
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, r.text);
   fs.renameSync(tmp, file);
-  ctx.print({ file, format: r.format, tasks: r.tasks, notes: r.notes, bytes: r.bytes }, (x) => `Exported ${x.tasks} task(s) and ${x.notes} note(s) as ${x.format} to ${x.file}`);
+  ctx.print({ file, format: r.format, tasks: r.tasks, notes: r.notes, archived: r.archived, bytes: r.bytes }, (x) => `Exported ${x.tasks} task(s)${x.archived ? `, ${x.archived} archived task(s)` : ''} and ${x.notes} note(s) as ${x.format} to ${x.file}`);
   return EXIT.OK;
 }
 
@@ -342,6 +342,7 @@ function importCmd(ctx) {
   }
   const r = transfer.importBoard(ctx.store, { text, mode: ctx.flags.replace ? 'replace' : 'merge', dryRun: Boolean(ctx.flags['dry-run']), actor: ctx.reader });
   ctx.print(r, () => [`${r.dryRun ? 'Dry run, nothing changed. Would import' : 'Imported'} (${r.mode}): ${r.tasks.added} task(s)${r.tasks.skipped ? `, ${r.tasks.skipped} already on the board` : ''}${r.mode === 'replace' ? ` in place of ${r.tasks.replaced}` : ''}; ${r.notes.added} note(s)${r.notes.skipped ? `, ${r.notes.skipped} already there` : ''}.`,
+    r.archived.added || r.archived.replaced ? `${r.archived.added} archived task(s)${r.dryRun ? ' would go' : ' went'} to the archive${r.archived.replaced ? ` in place of ${r.archived.replaced}` : ''}.` : null,
     r.released ? `${r.released} claimed task(s) arrive unclaimed: a claim belongs to the board it was made on.` : null,
     r.guard.secretsRemoved || r.guard.flagged ? `Guard: removed ${r.guard.secretsRemoved} secret(s), flagged ${r.guard.flagged} text(s), quarantined ${r.guard.quarantinedNotes} note(s).` : null,
     ...r.warnings, r.backup ? `The board as it was: ${r.backup}` : null].filter(Boolean).join('\n'));

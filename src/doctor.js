@@ -4,14 +4,19 @@
 // what is safe without a person deciding (remove a stale lock or a left-over
 // temporary file, release expired claims, restore an unreadable workspace file from
 // its newest readable backup, drop references to tasks that no longer exist, put
-// tasks of an unknown assignee back on the board).
+// tasks of an unknown assignee back on the board, end file reservations that ran
+// out, remove a sync lock nobody holds).
 const fs = require('node:fs');
 const path = require('node:path');
 const { Store } = require('./store');
 const connect = require('./connect');
+const reservations = require('./reservations');
+const archive = require('./archive');
+const { SYNC_LOCK } = require('./workboard');
 
 const STALE_LOCK_MS = 10000;
 const STALE_TMP_MS = 60000;
+const STALE_SYNC_LOCK_MS = 30000; // as in workboard.js: a sync never holds its lock this long
 const LEVELS = ['ok', 'info', 'warn', 'error'];
 const some = (list, n = 5) => `${list.slice(0, n).join(', ')}${list.length > n ? ` and ${list.length - n} more` : ''}`;
 const parses = (file) => { try { const v = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')); return Boolean(v) && typeof v === 'object' && !Array.isArray(v); } catch { return false; } };
@@ -39,7 +44,7 @@ function diagnose(store, { fix = false, actor = 'you', root = path.join(__dirnam
   } else add('lock', 'info', 'Another process is writing right now (the lock is fresh).');
 
   // 2. The workspace file and its backups.
-  const backups = entries.filter((f) => f.startsWith(`${ws}.json.bak`) || f === `${ws}.json.before-import`)
+  const backups = entries.filter((f) => (f.startsWith(`${ws}.json.bak`) && !f.endsWith('.tmp')) || f === `${ws}.json.before-import`)
     .map((f) => path.join(store.dataDir, f)).sort((a, b) => (mtime(b) || 0) - (mtime(a) || 0));
   let raw = null;
   try { raw = fs.readFileSync(store.file, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') add('workspace', 'error', `The workspace file cannot be read: ${err.message}`, { file: store.file, fix: 'Check the permissions of the file and its folder.' }); }
@@ -63,8 +68,19 @@ function diagnose(store, { fix = false, actor = 'you', root = path.join(__dirnam
     }
   }
 
-  // 3. Temporary files a crashed write left behind.
-  const tmp = entries.filter((f) => f.startsWith(`${ws}.json.`) && f.endsWith('.tmp')).map((f) => path.join(store.dataDir, f)).filter((f) => now - (mtime(f) ?? now) > STALE_TMP_MS);
+  // The copy of the previous version that every write leaves (`<workspace>.json.bak`): what a
+  // person restores from when the workspace file is damaged, so it has to be readable itself.
+  const bak = `${store.file}.bak`;
+  if (mtime(bak) === null) add('backup', readable ? 'info' : 'ok', readable ? 'There is no last-write backup yet; it appears with the next write to the board.' : 'No last-write backup (the board has not been written yet).', { file: bak });
+  else if (parses(bak)) add('backup', 'ok', `The last-write backup ${path.basename(bak)} is readable.`, { file: bak });
+  else {
+    const f = add('backup', 'warn', `The last-write backup ${path.basename(bak)} cannot be read, so there is nothing to restore from if the workspace file gets damaged.`, { file: bak,
+      fix: readable ? 'Any write to the board replaces it with a good copy; to do it now: agenthaven doctor --fix' : 'Repair the workspace file first (see above).', fixable: readable });
+    if (readable) repair(f, () => store.withLock(() => {}));
+  }
+
+  // 3. Temporary files a crashed write left behind (of the workspace file, its backup and the archive).
+  const tmp = entries.filter((f) => (f.startsWith(`${ws}.json.`) || f.startsWith(`${ws}.archive.json.`)) && f.endsWith('.tmp')).map((f) => path.join(store.dataDir, f)).filter((f) => now - (mtime(f) ?? now) > STALE_TMP_MS);
   if (tmp.length) {
     const f = add('temp-files', 'warn', `${tmp.length} temporary file(s) are left from a write that did not finish.`, { files: tmp.slice(0, 10), fix: 'Delete them: agenthaven doctor --fix', fixable: true });
     repair(f, () => { for (const file of tmp) fs.rmSync(file, { force: true }); });
@@ -88,13 +104,17 @@ function diagnose(store, { fix = false, actor = 'you', root = path.join(__dirnam
       repair(f, () => { for (const t of orphans) store.handoff(t.id, { actor, summary: `Doctor: ${t.assignee} is not on the board, so nobody could continue this claim. Back on the board.` }); });
     } else add('assignees', 'ok', 'Every claimed task is held by a known agent.');
 
-    const ids = new Set(data.tasks.map((t) => t.id));
+    // The archive: done tasks that left the board. They still exist, so a reference to one is not dead.
+    let archived = null;
+    let archiveError = null;
+    try { archived = fs.existsSync(archive.fileOf(store)) ? archive.all(store) : []; } catch (err) { archiveError = err; }
+    const ids = new Set([...data.tasks.map((t) => t.id), ...(archived || []).map((t) => t.id)]);
     const dangling = data.tasks.filter((t) => t.dependsOn.some((d) => !ids.has(d)) || (t.parent && !ids.has(t.parent)));
     if (dangling.length) {
       const f = add('references', 'warn', `${dangling.length} task(s) point at a dependency or parent that no longer exists: ${some(dangling.map((t) => t.id))}.`, { tasks: dangling.slice(0, 20).map((t) => t.id),
-        fix: 'Drop the dead references: agenthaven doctor --fix', fixable: true });
-      repair(f, () => store.withLock((d) => {
-        const have = new Set(d.tasks.map((t) => t.id));
+        fix: archiveError ? 'Repair the archive file first (see the archive check): a missing task may be an archived one.' : 'Drop the dead references: agenthaven doctor --fix', fixable: !archiveError });
+      if (!archiveError) repair(f, () => store.withLock((d) => {
+        const have = new Set([...d.tasks.map((t) => t.id), ...archived.map((t) => t.id)]);
         for (const t of d.tasks) {
           const deps = t.dependsOn.filter((x) => have.has(x));
           const parent = t.parent && have.has(t.parent) ? t.parent : null;
@@ -104,6 +124,22 @@ function diagnose(store, { fix = false, actor = 'you', root = path.join(__dirnam
         }
       }));
     } else add('references', 'ok', 'Every dependency and parent exists.');
+
+    // File reservations end by themselves at the next write; until then they still block other agents.
+    const over = (data.reservations || []).map((r) => ({ r, why: reservations.ended(store, data, r) })).filter((x) => x.why);
+    if (over.length) {
+      const f = add('reservations', 'warn', `${over.length} file reservation(s) have ended and are not removed yet: ${some(over.map((x) => `${x.r.id} (${x.r.agent}: ${x.why})`), 3)}.`, { reservations: over.slice(0, 20).map((x) => x.r.id),
+        fix: 'Any write to the board removes them; to do it now: agenthaven doctor --fix', fixable: true });
+      repair(f, () => store.withLock(() => {}));
+    } else add('reservations', 'ok', (data.reservations || []).length ? `${data.reservations.length} file reservation(s) in force, none past its end.` : 'No file reservations.');
+
+    if (archiveError) add('archive', 'error', `The archive file cannot be read: ${archiveError.message}`, { file: archive.fileOf(store), fix: 'Repair the JSON by hand, or move the file away to start an empty archive. The board works without it; archiving waits.' });
+    else {
+      const both = archived.filter((t) => data.tasks.some((x) => x.id === t.id)).map((t) => t.id);
+      if (both.length) add('archive', 'warn', `${both.length} task(s) are on the board and in the archive at once (a write that stopped halfway): ${some(both)}.`, { tasks: both.slice(0, 20), file: archive.fileOf(store),
+        fix: 'Archive them again (agenthaven archive <task id>): that leaves one copy, in the archive.', fixable: false });
+      else add('archive', 'ok', archived.length ? `The archive file is valid (${archived.length} task(s)).` : 'No tasks are archived.', { file: archive.fileOf(store) });
+    }
 
     const repo = data.settings.repo;
     const exists = (p) => typeof p === 'string' && fs.existsSync(p);
@@ -129,6 +165,14 @@ function diagnose(store, { fix = false, actor = 'you', root = path.join(__dirnam
       if (!exists(dir)) add('workboard', 'warn', `The linked folder does not exist: ${dir}`, { fix: `Link an existing folder (agenthaven link <folder> --workspace ${ws}) or stop sharing (agenthaven unlink --workspace ${ws}).` });
       if (same.length) add('workboard', 'warn', `Workspace(s) ${same.join(', ')} sync into the same folder as "${ws}" (${dir}): they overwrite each other's WORKBOARD.md.`, { workspaces: same, fix: `Keep one workspace per folder: agenthaven unlink --workspace ${same[0]}` });
       if (!findings.some((f) => f.check === 'workboard')) add('workboard', 'ok', `The board is shared as files in ${dir}; no other workspace uses that folder.`);
+      // One syncer works on the folder at a time; its lock is a folder that a crashed sync leaves behind.
+      const syncLock = path.join(dir, SYNC_LOCK);
+      const syncAge = mtime(syncLock) === null ? null : now - mtime(syncLock);
+      if (syncAge === null) add('sync-lock', 'ok', 'No sync of WORKBOARD.md is running.');
+      else if (syncAge > STALE_SYNC_LOCK_MS) {
+        const f = add('sync-lock', 'warn', `A sync lock is left in the linked folder from a sync that stopped ${Math.round(syncAge / 1000)} s ago.`, { file: syncLock, fix: `The next sync removes it by itself; to do it now: agenthaven doctor --fix (removes ${syncLock})`, fixable: true });
+        repair(f, () => fs.rmdirSync(syncLock));
+      } else add('sync-lock', 'info', 'A sync of WORKBOARD.md is running right now (its lock is fresh).', { file: syncLock });
     }
   }
 

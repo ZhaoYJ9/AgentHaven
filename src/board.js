@@ -8,7 +8,7 @@
 //   the log `seq`), what it holds, what is ready for its skills, questions for it,
 // - task templates (`settings.templates`, set by a human) for `createTask`.
 // Every answer is capped; nothing here sends a description unless it is asked for.
-const { Store, ValidationError, ConflictError, NotFoundError, STATUSES, ACTIVE, overlaps, normFile } = require('./store');
+const { Store, ValidationError, ConflictError, NotFoundError, STATUSES, ACTIVE, overlaps, normFile, isReservedKey, assertPlainPath } = require('./store');
 const guard = require('./guard');
 
 const PAGE = { limit: 50, max: 200 };
@@ -60,7 +60,7 @@ const skillsOf = (data, actor) => data.agents[actor]?.skills || [];
 const DEFAULT_FIELDS = ['id', 'title', 'status', 'priority', 'assignee', 'files', 'skills', 'dependsOn', 'waitingOn', 'parent', 'children',
   'progress', 'review', 'blockedReason', 'leaseUntil', 'openQuestions', 'version', 'updatedAt', 'ready', 'notReady'];
 const MORE_FIELDS = ['description', 'criteria', 'usage', 'budget', 'metrics', 'comments', 'lastHandoff', 'lastReceipt', 'questions', 'reviewer', 'reviewsRequired',
-  'approvals', 'verification', 'escalated', 'counters', 'createdBy', 'createdAt', 'lastActor', 'progressNote', 'reviewedBy', 'worktree'];
+  'approvals', 'verification', 'escalated', 'counters', 'createdBy', 'createdAt', 'lastActor', 'progressNote', 'reviewedBy', 'worktree', 'links'];
 const FIELDS = new Set([...DEFAULT_FIELDS, ...MORE_FIELDS]);
 
 function fieldsOf(fields) {
@@ -313,9 +313,9 @@ function cleanTemplate(t) {
     out.priority = t.priority;
   }
   const files = words(t.files, 'files', 100, 500);
-  if (files) out.files = [...new Set(files.map(normFile).filter(Boolean))];
+  if (files) out.files = [...new Set(files.map((x) => normFile(noSecrets(assertPlainPath(x)))).filter(Boolean))];
   const skills = words(t.skills, 'skills', 20, 60);
-  if (skills) out.skills = [...new Set(skills.map((s) => s.toLowerCase()))];
+  if (skills) out.skills = [...new Set(skills.map((s) => noSecrets(s).toLowerCase()))];
   const criteria = words(t.criteria, 'criteria', 50, 500);
   if (criteria) out.criteria = criteria.map(noSecrets);
   if (t.review !== undefined && t.review !== null) {
@@ -328,7 +328,7 @@ function cleanTemplate(t) {
   }
   if (t.reviewer !== undefined && t.reviewer !== null) {
     if (typeof t.reviewer !== 'string' || !t.reviewer.trim() || t.reviewer.length > 100) throw new ValidationError('reviewer must be a name of at most 100 characters');
-    out.reviewer = t.reviewer.trim();
+    out.reviewer = noSecrets(t.reviewer.trim());
   }
   if (!Object.keys(out).length) throw new ValidationError('the template is empty: give it criteria, skills, files, priority, description or review');
   return out;
@@ -346,6 +346,7 @@ function listTemplates(store) {
 function setTemplate(store, { actor, name, template } = {}) {
   actor = actorOf(actor);
   if (typeof name !== 'string' || !TEMPLATES.name.test(name)) throw new ValidationError('a template name is 1 to 40 lowercase letters, digits, - or _ (for example "bug")');
+  if (isReservedKey(name)) throw new ValidationError(`"${name}" is a reserved word; pick another template name`);
   const cleaned = template === null || template === undefined ? null : cleanTemplate(template);
   return store.withLock((data) => {
     if (!Store.isHuman(data, actor)) throw new ConflictError('only a human sets task templates');

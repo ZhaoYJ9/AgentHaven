@@ -276,7 +276,7 @@ test('doctor: a healthy board, and every problem comes with a fix line', () => {
   s.claimTask(t.id, { actor: 'claude' });
   const healthy = doctor.diagnose(s, { clients });
   assert.equal(healthy.healthy, true, JSON.stringify(healthy.findings.filter((f) => f.level !== 'ok')));
-  assert.deepEqual(healthy.findings.map((f) => f.check), ['lock', 'workspace', 'temp-files', 'leases', 'assignees', 'references', 'worktrees', 'workboard', 'plugin', 'clients']);
+  assert.deepEqual(healthy.findings.map((f) => f.check), ['lock', 'workspace', 'backup', 'temp-files', 'leases', 'assignees', 'references', 'reservations', 'archive', 'worktrees', 'workboard', 'plugin', 'clients']);
 
   // Make it sick: stale lock, left-over temp file, expired claim, unknown holder, dead references, dead worktree.
   const old = new Date(Date.now() - 120000);

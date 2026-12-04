@@ -26,9 +26,17 @@ function read(store) {
     if (err.code === 'ENOENT') return { schema: 1, tasks: [] };
     throw err;
   }
-  const data = JSON.parse(raw);
-  if (!data || !Array.isArray(data.tasks)) throw new ValidationError(`${path.basename(fileOf(store))} is not an AgentHaven archive`);
+  let data;
+  try { data = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch (err) { throw damaged(store, `it is not valid JSON: ${err.message}`); }
+  if (!data || typeof data !== 'object' || !Array.isArray(data.tasks) || data.tasks.some((t) => !t || typeof t !== 'object' || typeof t.id !== 'string')) throw damaged(store, 'it does not hold a list of tasks');
   return data;
+}
+
+// The archive is not touched when it cannot be read: the board keeps working, archiving waits.
+function damaged(store, why) {
+  const file = fileOf(store);
+  return Object.assign(new Error(`The archive file ${file} is damaged (${why}). AgentHaven did not change it. The board itself is not affected; repair the file or move it away to start an empty archive ("agenthaven doctor" checks it).`),
+    { name: 'DamagedArchiveError', code: 'DAMAGED', file });
 }
 
 function write(store, data) {
@@ -210,9 +218,36 @@ function listArchive(store, { query, id, offset = 0, limit = 20 } = {}) {
     archiveDays: daysOf(store.read()) };
 }
 
+// For export: every archived task, as stored. For import (inside the workspace lock): puts validated
+// tasks into the archive. `replace` swaps the whole archive (the old file is kept as
+// `<workspace>.archive.json.before-import`); otherwise only tasks that are neither on the board nor
+// in the archive are added. Returns how many were added.
+function all(store) { return read(store).tasks; }
+
+function importTasks(store, data, tasks, { replace = false, actor = 'import' } = {}) {
+  if (!tasks.length && !replace) {
+    // Nothing to add: only the summary note is brought in line with the archive (a replaced board lost it).
+    try { const now = read(store); saveSummary(data, now); return { added: 0, replaced: 0, inArchive: now.tasks.length }; } catch { return { added: 0, replaced: 0, inArchive: null }; }
+  }
+  let arch = read(store);
+  const before = arch.tasks.length;
+  const at = new Date(store.now()).toISOString();
+  const onBoard = new Set(data.tasks.map((t) => t.id));
+  if (replace) {
+    try { fs.copyFileSync(fileOf(store), `${fileOf(store)}.before-import`); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    arch = { schema: 1, tasks: [] };
+  }
+  const have = new Set(arch.tasks.map((t) => t.id));
+  const fresh = tasks.filter((t) => !onBoard.has(t.id) && !have.has(t.id)).map((t) => ({ ...t, archivedAt: t.archivedAt || at, archivedBy: t.archivedBy || actor }));
+  arch.tasks.push(...fresh);
+  write(store, arch);
+  saveSummary(data, arch);
+  return { added: fresh.length, replaced: replace ? before : 0, inArchive: arch.tasks.length };
+}
+
 // For the dreamer: the size of the archive without reading it into a digest.
 function brief(store) {
   try { const s = summarize(read(store).tasks); return { count: s.count, from: s.from, to: s.to, areas: s.areas.map((a) => ({ area: a.area, count: a.count })), sentBack: s.sentBack, expiries: s.expiries }; } catch { return null; }
 }
 
-module.exports = { archiveTask, restoreTask, listArchive, summarize, summaryText, brief, sweep, due, fileOf, NOTE_ID };
+module.exports = { archiveTask, restoreTask, listArchive, summarize, summaryText, brief, sweep, due, fileOf, NOTE_ID, all, importTasks };

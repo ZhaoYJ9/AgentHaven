@@ -599,8 +599,19 @@ $('#ws-form').addEventListener('submit', (e) => {
   setTimeout(() => loadWorkspaces(workspace).then(() => { connect(); refresh(true); }));
 });
 
+// The owner's switch for "you:" lines in WORKBOARD.md (settings.inboxHuman); off unless ticked here.
+const inboxHuman = Object.assign(document.createElement('input'), { type: 'checkbox', id: 'share-inbox-human' });
+const inboxHumanLabel = Object.assign(document.createElement('label'), { className: 'check', hidden: true });
+inboxHumanLabel.append(inboxHuman, ' Let "you:" lines in WORKBOARD.md act as me (everyone who can write that file can type them)');
+$('#share-state').after(inboxHumanLabel);
+inboxHuman.addEventListener('change', async () => {
+  try { await api('/api/workboard', { method: 'PATCH', body: { inboxHuman: inboxHuman.checked } }); } catch (err) { inboxHuman.checked = !inboxHuman.checked; showError(err); }
+});
+
 function showShare(state) {
   $('#share-state').textContent = state.dir ? `Shared at ${state.dir}${state.linked ? ' · syncing' : ''}` : 'Not shared yet.';
+  inboxHumanLabel.hidden = !state.dir;
+  if (typeof state.inboxHuman === 'boolean') inboxHuman.checked = state.inboxHuman;
   $('#share-instr-wrap').hidden = !state.instructions;
   $('#share-instr').value = state.instructions || '';
   $('#share-unlink').hidden = !state.dir;

@@ -105,7 +105,7 @@ HTTP schemas; existing Store validation remains authoritative.
 | `GET` | `/api/activity` | Read recent activity; Agent | Query `limit` (default 50); [`recent_activity`](../src/mcp.js) |
 | `GET` | `/api/workboard` | Inspect linked folder and instructions; Agent | None; no MCP equivalent |
 | `POST` | `/api/workboard` | Link/create folder and start sync; Agent | Absolute `dir`; no MCP equivalent |
-| `PATCH` | `/api/workboard` | Let `you:` Inbox lines act as the human (default off); Human | Boolean `inboxHuman`; no MCP equivalent |
+| `PATCH` | `/api/workboard` | Let `you:` Inbox lines act as the human (default off); Human HTTP (refused with the agent header) | Boolean `inboxHuman`; no MCP equivalent |
 | `DELETE` | `/api/workboard` | Stop sync and unlink folder; Agent | Empty body; no MCP equivalent |
 | `GET` | `/api/reservations` | List file reservations in force; Agent | Query `agent`; [`list_reservations`](../src/mcp.js) |
 | `POST` | `/api/reservations` | Reserve files, folders or globs for a while; Agent | `paths` and/or `globs`, optional `ttlMinutes` (1–480, default 30), `task` (one you hold); [`reserve_files`](../src/mcp.js) |
@@ -124,8 +124,8 @@ HTTP schemas; existing Store validation remains authoritative.
 | `GET` | `/api/search` | Search tasks and notes by words, ranked, with snippets; Agent | Query `q` (required), `status`, `limit` (default 10, max 50), `notes=false`; [`search_tasks`](../src/mcp.js) |
 | `GET` | `/api/brief` | Board digest for the caller: changes since its last brief, held tasks, ready tasks, questions; Agent | Query `peek=true` keeps the cursor; without the actor header nothing is marked as seen; [`brief`](../src/mcp.js) |
 | `GET` | `/api/templates` | List task templates; Agent | None; [`list_templates`](../src/mcp.js) |
-| `PUT` | `/api/templates/:name` | Set a task template; Human HTTP (a Store-recognized human) | Body is the template: `description`, `priority`, `files`, `skills`, `criteria`, `review`, `reviewsRequired`, `reviewer`; no MCP equivalent |
-| `DELETE` | `/api/templates/:name` | Remove a task template; Human HTTP (a Store-recognized human) | Template name in path; no MCP equivalent |
+| `PUT` | `/api/templates/:name` | Set a task template; Human HTTP (refused with the agent header) | Body is the template: `description`, `priority`, `files`, `skills`, `criteria`, `review`, `reviewsRequired`, `reviewer`; no MCP equivalent |
+| `DELETE` | `/api/templates/:name` | Remove a task template; Human HTTP (refused with the agent header) | Template name in path; no MCP equivalent |
 
 Connection writes change actual client configuration. Repository/check settings
 can cause local processes to run later. Use a scratch application home for

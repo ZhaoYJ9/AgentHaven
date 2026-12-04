@@ -12,7 +12,7 @@
 // is run in. It never overwrites a hook it did not write.
 const fs = require('node:fs');
 const path = require('node:path');
-const { ConflictError, overlaps, normFile } = require('./store');
+const { Store, ConflictError, overlaps, normFile, relFile } = require('./store');
 const { git } = require('./git');
 const reservations = require('./reservations');
 
@@ -41,7 +41,9 @@ function stagedFiles(cwd) {
 
 // Which staged files someone else holds.
 function check(store, { cwd = process.cwd(), agent, files } = {}) {
-  const staged = files || stagedFiles(cwd);
+  // Named like the board names files: an absolute path inside the repository or a worktree becomes relative.
+  const roots = files ? [...Store.roots(store.read()), cwd] : [];
+  const staged = files ? files.map((f) => relFile(f, roots)).filter(Boolean) : stagedFiles(cwd);
   const me = committers(store, { agent, cwd });
   const claims = store.fileClaims().filter((c) => !me.has(c.agent)).map((c) => ({ ...c, file: normFile(c.file) }));
   const blocked = [];

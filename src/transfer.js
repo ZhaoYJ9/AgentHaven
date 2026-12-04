@@ -1,16 +1,23 @@
 'use strict';
 // Export, backup and restore of a board.
-// - `exportBoard`: the tasks, notes, goal and templates of a workspace as one JSON
-//   document, as JSONL (one record per line: easy to diff, grep and stream) or as a
-//   Markdown board for people.
+// - `exportBoard`: the tasks (with their links), the archived tasks, notes, goal,
+//   templates and Definition of Done of a workspace as one JSON document, as JSONL
+//   (one record per line: easy to diff, grep and stream) or as a Markdown board for
+//   people.
 // - `importBoard`: reads a JSON or JSONL export back. The file is untrusted text:
 //   every record is validated, Guard removes secrets and marks injection-like text,
-//   and nothing that grants authority or runs commands (agents, the lead, check
-//   commands, the repository, linked folders, check receipts) is ever imported.
+//   and nothing that grants authority, runs commands or belongs to one machine
+//   (agents, the lead, check commands, the repository, linked folders, check
+//   receipts, file reservations, webhooks, idempotency records, staleHours,
+//   archiveDays, the "you:" switch) is ever imported. Templates and the Definition
+//   of Done are a person's settings: they are taken from the file only when a
+//   person imports.
 const fs = require('node:fs');
 const crypto = require('node:crypto');
-const { Store, ValidationError, ConflictError, STATUSES, ACTIVE, normFile } = require('./store');
+const { Store, ValidationError, ConflictError, STATUSES, ACTIVE, normFile, isReservedKey } = require('./store');
 const guard = require('./guard');
+const archive = require('./archive');
+const links = require('./links');
 const pkg = require('../package.json');
 
 const FORMATS = ['json', 'jsonl', 'markdown'];
@@ -33,21 +40,29 @@ function snapshot(store) {
   const settings = {};
   if (data.settings.goal) settings.goal = data.settings.goal;
   if (data.settings.templates && Object.keys(data.settings.templates).length) settings.templates = data.settings.templates;
+  if (Array.isArray(data.settings.dod) && data.settings.dod.length) settings.dod = data.settings.dod;
+  // The archived tasks belong to a backup. An archive that cannot be read does not stop the export of the board.
+  let archived = [];
+  let archiveProblem;
+  try { archived = archive.all(store); } catch (err) { archiveProblem = err.message; }
   return {
-    meta: { agenthaven: 'export', format: 1, schema: data.schema, version: pkg.version, workspace: store.workspace, exportedAt: new Date().toISOString(), tasks: data.tasks.length, notes: data.notes.length, counts },
+    meta: { agenthaven: 'export', format: 1, schema: data.schema, version: pkg.version, workspace: store.workspace, exportedAt: new Date().toISOString(), tasks: data.tasks.length, notes: data.notes.length, archived: archived.length,
+      ...(archiveProblem ? { archiveProblem } : {}), counts },
     settings,
     agents: Object.values(data.agents).map((a) => ({ name: a.name, kind: a.kind, vendor: a.vendor, model: a.model, skills: a.skills || [] })),
     tasks: data.tasks,
     notes: data.notes,
+    archive: archived,
   };
 }
 
-// The records of a JSONL export, in order: meta, settings, agents, tasks, notes.
+// The records of a JSONL export, in order: meta, settings, agents, tasks, notes, archived tasks.
 function recordsOf(snap) {
   return [{ type: 'meta', ...snap.meta }, { type: 'settings', settings: snap.settings },
     ...snap.agents.map((agent) => ({ type: 'agent', agent })),
     ...snap.tasks.map((task) => ({ type: 'task', task })),
-    ...snap.notes.map((note) => ({ type: 'note', note }))];
+    ...snap.notes.map((note) => ({ type: 'note', note })),
+    ...snap.archive.map((task) => ({ type: 'archived', task }))];
 }
 
 const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -60,7 +75,7 @@ function toMarkdown(snap) {
   const c = snap.meta.counts;
   line(`# Board: ${snap.meta.workspace}`);
   line();
-  line(`Exported ${snap.meta.exportedAt.replace('T', ' ').replace(/\.\d+Z$/, 'Z')} by AgentHaven ${snap.meta.version}. ${c.todo} to do, ${c.doing} doing, ${c.blocked} blocked, ${c.review} in review, ${c.done} done.`);
+  line(`Exported ${snap.meta.exportedAt.replace('T', ' ').replace(/\.\d+Z$/, 'Z')} by AgentHaven ${snap.meta.version}. ${c.todo} to do, ${c.doing} doing, ${c.blocked} blocked, ${c.review} in review, ${c.done} done.${snap.archive.length ? ` ${snap.archive.length} finished task(s) are in the archive and not listed here.` : ''}`);
   if (snap.settings.goal) {
     line();
     line(`**Goal:** ${oneLine(snap.settings.goal.text)}${snap.settings.goal.doneWhen ? ` **Done when:** ${oneLine(snap.settings.goal.doneWhen)}` : ''}`);
@@ -86,6 +101,7 @@ function toMarkdown(snap) {
       if (t.skills.length) line(`Skills: ${t.skills.join(', ')}`);
       if (t.dependsOn.length) line(`After: ${t.dependsOn.map((d) => (titles.has(d) ? `${oneLine(titles.get(d))} (\`${d}\`)` : `\`${d}\``)).join('; ')}`);
       if (t.parent) line(`Part of: ${titles.has(t.parent) ? `${oneLine(titles.get(t.parent))} (\`${t.parent}\`)` : `\`${t.parent}\``}`);
+      if (t.links?.length) line(`Links: ${t.links.map((l) => `${l.type} ${titles.has(l.to) ? `${oneLine(titles.get(l.to))} (\`${l.to}\`)` : `\`${l.to}\``}`).join('; ')}`);
       if (t.description.trim()) { line(); line(t.description.trim()); }
       if (t.criteria.length) { line(); for (const cr of t.criteria) line(`- [${cr.done ? 'x' : ' '}] ${oneLine(cr.text)}`); }
       const open = t.questions.filter((q) => !q.answer);
@@ -118,8 +134,8 @@ function exportBoard(store, { format = 'json' } = {}) {
   let text;
   if (format === 'markdown') text = toMarkdown(snap);
   else if (format === 'jsonl') text = `${recordsOf(snap).map((r) => JSON.stringify(r)).join('\n')}\n`;
-  else text = `${JSON.stringify({ ...snap.meta, settings: snap.settings, agents: snap.agents, tasks: snap.tasks, notes: snap.notes }, null, 2)}\n`;
-  return { format, text, tasks: snap.tasks.length, notes: snap.notes.length, bytes: Buffer.byteLength(text) };
+  else text = `${JSON.stringify({ ...snap.meta, settings: snap.settings, agents: snap.agents, tasks: snap.tasks, notes: snap.notes, archive: snap.archive }, null, 2)}\n`;
+  return { format, text, tasks: snap.tasks.length, notes: snap.notes.length, archived: snap.archive.length, bytes: Buffer.byteLength(text) };
 }
 
 // The same export in pages, for a client that cannot take one large answer (MCP).
@@ -130,7 +146,7 @@ function exportPage(store, { format = 'jsonl', cursor, limit } = {}) {
   const snap = snapshot(store);
   if (format === 'markdown') {
     const text = toMarkdown(snap);
-    return { format, markdown: text.slice(0, MARKDOWN_CHARS), truncated: text.length > MARKDOWN_CHARS, tasks: snap.tasks.length, notes: snap.notes.length };
+    return { format, markdown: text.slice(0, MARKDOWN_CHARS), truncated: text.length > MARKDOWN_CHARS, tasks: snap.tasks.length, notes: snap.notes.length, archived: snap.archive.length };
   }
   const records = recordsOf(snap);
   let start = 0;
@@ -163,7 +179,7 @@ function parseExport(text) {
   const body = text.replace(/^﻿/, '').trim();
   if (!body) throw new ValidationError('the import file is empty');
   if (!body.startsWith('{')) throw new ValidationError('not an AgentHaven export: expected JSON or JSONL (a Markdown board cannot be imported)');
-  const raw = { tasks: [], notes: [], settings: {}, meta: null };
+  const raw = { tasks: [], notes: [], archive: [], hasArchive: false, settings: {}, meta: null };
   let whole;
   try { whole = JSON.parse(body); } catch { whole = undefined; }
   if (whole !== undefined) {
@@ -172,6 +188,8 @@ function parseExport(text) {
       if (!Array.isArray(whole.tasks) && !Array.isArray(whole.notes)) throw new ValidationError('not an AgentHaven export: no "tasks" or "notes" list');
       raw.tasks = Array.isArray(whole.tasks) ? whole.tasks : [];
       raw.notes = Array.isArray(whole.notes) ? whole.notes : [];
+      raw.archive = Array.isArray(whole.archive) ? whole.archive : [];
+      raw.hasArchive = Array.isArray(whole.archive);
       raw.settings = whole.settings && typeof whole.settings === 'object' ? whole.settings : {};
       raw.meta = { workspace: whole.workspace, exportedAt: whole.exportedAt, version: whole.version };
       return raw;
@@ -185,8 +203,9 @@ function parseExport(text) {
     if (!rec || typeof rec !== 'object' || Array.isArray(rec)) throw new ValidationError(`line ${i + 1} is not a record`);
     if (rec.type === 'task') raw.tasks.push(rec.task);
     else if (rec.type === 'note') raw.notes.push(rec.note);
+    else if (rec.type === 'archived') { raw.archive.push(rec.task); raw.hasArchive = true; }
     else if (rec.type === 'settings') raw.settings = rec.settings && typeof rec.settings === 'object' ? rec.settings : {};
-    else if (rec.type === 'meta') raw.meta = { workspace: rec.workspace, exportedAt: rec.exportedAt, version: rec.version };
+    else if (rec.type === 'meta') { raw.meta = { workspace: rec.workspace, exportedAt: rec.exportedAt, version: rec.version }; if (Number.isInteger(rec.archived)) raw.hasArchive = true; }
     else if (rec.type !== 'agent') throw new ValidationError(`line ${i + 1} has an unknown record type`);
   }
   return raw;
@@ -205,7 +224,8 @@ function validate(raw) {
   const bad = (where, what) => { if (ctx.problems.length < MAX.problems) ctx.problems.push(`${where}: ${what}`); else ctx.more = (ctx.more || 0) + 1; };
   const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
   const iso = (v, fallback) => (typeof v === 'string' && v.length <= 40 && !Number.isNaN(Date.parse(v)) ? v : fallback);
-  const name = (v) => (typeof v === 'string' && v.trim() && v.length <= 100 ? v.trim() : null);
+  // A name is one plain line, not a reserved word and not a key or token.
+  const name = (v) => (typeof v === 'string' && v.trim() && v.length <= 100 && !/[\u0000-\u001f\u007f\u2028\u2029]/.test(v.trim()) && !isReservedKey(v) && !guard.inspect(v).secrets.length ? v.trim() : null);
   const stamp = new Date().toISOString();
 
   // Guard on one text: secrets are replaced, injection-like text is marked.
@@ -227,14 +247,19 @@ function validate(raw) {
   };
   const strings = (v, where, max, each = 500) => list(v, where, max).filter((x) => typeof x === 'string' && x.trim() && x.length <= each).map((x) => x.trim());
   const amount = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
+  // File names: one line each (a line break would draw a heading into WORKBOARD.md), read by Guard, in the board's form.
+  const fileNames = (v, where, max) => [...new Set(strings(v, where, max).map((x) => {
+    if (/[\u0000-\u001f\u007f\u2028\u2029]/.test(x)) { bad(where, 'a file name cannot contain line breaks or control characters'); return ''; }
+    return normFile(safe(x, where, 500));
+  }).filter(Boolean))];
 
   if (raw.tasks.length > MAX.tasks) bad('tasks', `more than ${MAX.tasks} tasks`);
   if (raw.notes.length > MAX.notes) bad('notes', `more than ${MAX.notes} notes`);
 
   const tasks = [];
+  const archived = [];
   const seen = new Set();
-  raw.tasks.slice(0, MAX.tasks).forEach((t, i) => {
-    const at = `task ${i + 1}`;
+  const readTask = (t, at, into, inArchive) => {
     if (!isObj(t)) return bad(at, 'is not an object');
     if (typeof t.id !== 'string' || !TASK_ID.test(t.id)) return bad(at, 'has no valid id (task_ followed by letters, digits, _ or -)');
     const where = t.id;
@@ -259,15 +284,18 @@ function validate(raw) {
       status,
       priority,
       assignee: t.assignee === undefined || t.assignee === null || t.assignee === '' ? null : name(t.assignee),
-      files: [...new Set(strings(t.files, `${where}.files`, MAX.files).map(normFile).filter(Boolean))],
+      // A stale review task has its files set aside (`releasedFiles`); that state belongs to the board it came from.
+      files: fileNames([...list(t.files, `${where}.files`, MAX.files), ...(Array.isArray(t.releasedFiles) ? t.releasedFiles : [])], `${where}.files`, MAX.files),
       dependsOn: [...new Set(strings(t.dependsOn, `${where}.dependsOn`, MAX.deps, 80))],
-      skills: [...new Set(strings(t.skills, `${where}.skills`, MAX.skills, 60).map((s) => s.toLowerCase()))],
+      skills: [...new Set(strings(t.skills, `${where}.skills`, MAX.skills, 60).map((s) => safe(s, `${where}.skills`, 60).toLowerCase()).filter(Boolean))],
       criteria: list(t.criteria, `${where}.criteria`, MAX.criteria).map((c, n) => {
         const text = typeof c === 'string' ? c : c?.text;
         if (typeof text !== 'string' || !text.trim()) { bad(`${where}.criteria[${n + 1}]`, 'has no text'); return null; }
         const done = isObj(c) && c.done === true;
         return { id: isObj(c) && typeof c.id === 'string' && /^c_[\w-]{1,40}$/.test(c.id) ? c.id : newId('c'), text: safe(text.trim(), `${where}.criteria[${n + 1}]`, 500), done,
-          ...(done && name(c.by) ? { by: name(c.by), at: iso(c.at, stamp) } : {}) };
+          ...(done && name(c.by) ? { by: name(c.by), at: iso(c.at, stamp) } : {}),
+          // A criterion that came from the Definition of Done stays marked: only a person takes it off the task.
+          ...(isObj(c) && c.dod === true ? { dod: true } : {}) };
       }).filter(Boolean),
       review: t.review === true,
       progress: typeof t.progress === 'number' && t.progress >= 0 && t.progress <= 100 ? t.progress : null,
@@ -298,6 +326,10 @@ function validate(raw) {
       updatedAt: iso(t.updatedAt, stamp),
       version: Number.isInteger(t.version) && t.version >= 1 ? t.version : 1,
     };
+    // Typed links: a known type and a task id. Whether the other task exists is checked against the board.
+    const linked = list(t.links, `${where}.links`, links.MAX_LINKS).filter((l) => isObj(l) && links.TYPES.includes(l.type) && typeof l.to === 'string' && TASK_ID.test(l.to) && l.to !== t.id)
+      .map((l) => ({ type: l.type, to: l.to, by: name(l.by) || 'import', at: iso(l.at, stamp) }));
+    if (linked.length) task.links = linked.filter((l, n) => linked.findIndex((x) => x.type === l.type && x.to === l.to) === n);
     if (t.progressNote) task.progressNote = safe(t.progressNote, `${where}.progressNote`, 500);
     if (name(t.lastActor)) task.lastActor = name(t.lastActor);
     if (task.status === 'done' && name(t.reviewedBy)) task.reviewedBy = name(t.reviewedBy);
@@ -313,8 +345,16 @@ function validate(raw) {
     if (task.status !== 'doing') task.leaseUntil = null;
     if (task.status !== 'blocked') task.blockedReason = null;
     if (task.status === 'done') task.progress = 100;
-    tasks.push(task);
-  });
+    if (inArchive) {
+      if (task.status !== 'done') return bad(where, `is in the archive but ${task.status}: only done tasks are archived`);
+      Object.assign(task, { archivedAt: iso(t.archivedAt, stamp), archivedBy: name(t.archivedBy) || 'import' });
+    }
+    into.push(task);
+    return undefined;
+  };
+  raw.tasks.slice(0, MAX.tasks).forEach((t, i) => readTask(t, `task ${i + 1}`, tasks, false));
+  if ((raw.archive || []).length > MAX.tasks) bad('archive', `more than ${MAX.tasks} archived tasks`);
+  (raw.archive || []).slice(0, MAX.tasks).forEach((t, i) => readTask(t, `archived task ${i + 1}`, archived, true));
 
   const notes = [];
   const noteIds = new Set();
@@ -330,7 +370,7 @@ function validate(raw) {
     const note = { id: n.id, title: safe(n.title.trim(), `${n.id}.title`, 200, reasons), body: safe(n.body, `${n.id}.body`, 50000, reasons),
       tags: strings(n.tags, `${n.id}.tags`, 20, 60), author: name(n.author) || 'import', createdAt: iso(n.createdAt, stamp) };
     if (isObj(n.scope)) {
-      note.scope = { files: strings(n.scope.files, `${n.id}.scope.files`, 30).map(normFile).filter(Boolean), skills: strings(n.scope.skills, `${n.id}.scope.skills`, 20, 60).map((s) => s.toLowerCase()),
+      note.scope = { files: fileNames(n.scope.files, `${n.id}.scope.files`, 30), skills: strings(n.scope.skills, `${n.id}.scope.skills`, 20, 60).map((s) => s.toLowerCase()),
         ...(name(n.scope.agent) ? { agent: name(n.scope.agent) } : {}) };
     }
     if (Array.isArray(n.evidence)) note.evidence = strings(n.evidence, `${n.id}.evidence`, 50, 80);
@@ -348,13 +388,13 @@ function validate(raw) {
   if (isObj(raw.settings.templates)) {
     const templates = {};
     for (const [key, t] of Object.entries(raw.settings.templates).slice(0, 50)) {
-      if (!TEMPLATE_NAME.test(key) || !isObj(t)) { bad(`template ${String(key).slice(0, 40)}`, 'is not a valid template'); continue; }
+      if (!TEMPLATE_NAME.test(key) || isReservedKey(key) || !isObj(t)) { bad(`template ${String(key).slice(0, 40)}`, 'is not a valid template'); continue; }
       const out = {};
       if (typeof t.description === 'string' && t.description) out.description = safe(t.description, `template ${key}.description`, 10000);
       if (Number.isInteger(t.priority) && t.priority >= 0 && t.priority <= 3) out.priority = t.priority;
-      const files = strings(t.files, `template ${key}.files`, MAX.files).map(normFile).filter(Boolean);
-      if (files.length) out.files = [...new Set(files)];
-      const skills = strings(t.skills, `template ${key}.skills`, MAX.skills, 60).map((s) => s.toLowerCase());
+      const files = fileNames(t.files, `template ${key}.files`, MAX.files);
+      if (files.length) out.files = files;
+      const skills = strings(t.skills, `template ${key}.skills`, MAX.skills, 60).map((s) => safe(s, `template ${key}.skills`, 60).toLowerCase()).filter(Boolean);
       if (skills.length) out.skills = [...new Set(skills)];
       const criteria = strings(t.criteria, `template ${key}.criteria`, MAX.criteria).map((c, n) => safe(c, `template ${key}.criteria[${n + 1}]`, 500));
       if (criteria.length) out.criteria = criteria;
@@ -365,12 +405,16 @@ function validate(raw) {
     }
     if (Object.keys(templates).length) settings.templates = templates;
   }
-  return { tasks, notes, settings, ctx };
+  const dod = [...new Set(strings(raw.settings.dod, 'dod', 20).map((d, n) => safe(d, `dod[${n + 1}]`, 500)).filter(Boolean))];
+  if (dod.length) settings.dod = dod;
+  return { tasks, notes, archived, hasArchive: Boolean(raw.hasArchive), settings, ctx };
 }
 
 // Dependencies and parents must point at a task that will exist, without cycles.
-function checkLinks(tasks, ctx) {
+// A task in the archive is done and still exists, so it counts as present.
+function checkLinks(tasks, ctx, archivedIds = new Set()) {
   const byId = new Map(tasks.map((t) => [t.id, t]));
+  for (const id of archivedIds) if (!byId.has(id)) byId.set(id, { id, dependsOn: [] });
   const bad = (what) => { if (ctx.problems.length < MAX.problems) ctx.problems.push(what); else ctx.more = (ctx.more || 0) + 1; };
   for (const t of tasks) {
     for (const d of t.dependsOn) if (d === t.id || !byId.has(d)) bad(`${t.id}: depends on ${d === t.id ? 'itself' : `${d.slice(0, 80)}, which is not on the board or in the file`}`);
@@ -403,14 +447,21 @@ function checkLinks(tasks, ctx) {
 function importBoard(store, { text, mode = 'merge', dryRun = false, actor = 'you' } = {}) {
   if (!MODES.includes(mode)) throw new ValidationError(`mode must be ${MODES.join(' or ')}`);
   if (typeof actor !== 'string' || !actor.trim()) throw new ValidationError('actor is required');
-  const { tasks, notes, settings, ctx } = validate(parseExport(text));
+  const { tasks, notes, archived, hasArchive, settings, ctx } = validate(parseExport(text));
 
   const plan = (data) => {
     if (mode === 'replace' ? !Store.isHuman(data, actor) : !Store.isAuthority(data, actor)) {
       throw new ConflictError(mode === 'replace' ? 'only a human replaces a board from a file' : 'only a human or the lead imports into a board');
     }
     const result = { mode, dryRun: Boolean(dryRun), tasks: { inFile: tasks.length, added: 0, skipped: 0, replaced: 0 }, notes: { inFile: notes.length, added: 0, skipped: 0, replaced: 0 },
-      templates: { added: 0 }, goal: false, released: 0 };
+      archived: { inFile: archived.length, added: 0, skipped: 0, replaced: 0 }, templates: { added: 0 }, dod: 0, goal: false, released: 0 };
+    const human = Store.isHuman(data, actor);
+    const warnings = [...ctx.warnings];
+    // What is in this board's archive now. Replacing a board from a file with an archive section replaces the archive too.
+    let inArchive = [];
+    try { inArchive = archive.all(store).map((t) => t.id); } catch { /* an unreadable archive is refused when it has to be written */ }
+    const swapArchive = mode === 'replace' && hasArchive;
+    const archiveIds = new Set(swapArchive ? [] : inArchive);
     let nextTasks; let nextNotes;
     if (mode === 'replace') {
       nextTasks = tasks;
@@ -418,7 +469,8 @@ function importBoard(store, { text, mode = 'merge', dryRun = false, actor = 'you
       Object.assign(result.tasks, { added: tasks.length, replaced: data.tasks.length });
       Object.assign(result.notes, { added: notes.length, replaced: data.notes.length });
     } else {
-      const have = new Set(data.tasks.map((t) => t.id));
+      // A task that is on the board or in its archive already is left as it is.
+      const have = new Set([...data.tasks.map((t) => t.id), ...archiveIds]);
       // A claim belongs to the board it was made on: merged tasks arrive unclaimed.
       const fresh = tasks.filter((t) => !have.has(t.id)).map((t) => {
         if (t.status === 'done' || (!ACTIVE.includes(t.status) && !t.assignee)) return t;
@@ -432,16 +484,34 @@ function importBoard(store, { text, mode = 'merge', dryRun = false, actor = 'you
       nextNotes = [...data.notes, ...freshNotes];
       Object.assign(result.notes, { added: freshNotes.length, skipped: notes.length - freshNotes.length });
     }
+    // Archived tasks of the file go to the archive, unless the board or its archive has them.
+    const onBoard = new Set(nextTasks.map((t) => t.id));
+    const nextArchived = archived.filter((t) => !onBoard.has(t.id) && !archiveIds.has(t.id));
+    Object.assign(result.archived, { added: nextArchived.length, skipped: archived.length - nextArchived.length, replaced: swapArchive ? inArchive.length : 0 });
+    for (const t of nextArchived) archiveIds.add(t.id);
     // Problems of the file itself plus those of this board with the file on it.
     const local = { problems: [...ctx.problems], more: ctx.more || 0 };
     if (nextTasks.length > MAX.tasks) local.problems.push(`the board would have more than ${MAX.tasks} tasks`);
-    checkLinks(nextTasks, local);
+    checkLinks(nextTasks, local, archiveIds);
+    // Links are context, not order: one that points at a task this board will not have is dropped, the task is kept.
+    let dropped = 0;
+    nextTasks = nextTasks.map((t) => {
+      if (!t.links?.length) return t;
+      const kept = t.links.filter((l) => onBoard.has(l.to) || archiveIds.has(l.to));
+      if (kept.length === t.links.length) return t;
+      dropped += t.links.length - kept.length;
+      return { ...t, links: kept };
+    });
+    if (dropped) warnings.push(`${dropped} link(s) to tasks that are not on the board or in the file were dropped`);
     if (local.problems.length) {
       throw new ValidationError(`the import was refused, nothing changed. ${local.problems.join('; ')}${local.more ? `; and ${local.more} more problem(s)` : ''}`);
     }
     const nextSettings = {};
     if (settings.goal && (mode === 'replace' || !data.settings.goal)) { nextSettings.goal = settings.goal; result.goal = true; }
-    if (settings.templates) {
+    // Templates and the Definition of Done are a person's settings: the lead imports tasks and notes, not those.
+    if (!human && (settings.templates || settings.dod)) warnings.push('the templates and the Definition of Done in the file were skipped: a person sets them (agenthaven import as yourself, or agenthaven templates / agenthaven dod)');
+    if (human && settings.dod && (mode === 'replace' || !(Array.isArray(data.settings.dod) && data.settings.dod.length))) { nextSettings.dod = settings.dod; result.dod = settings.dod.length; }
+    if (human && settings.templates) {
       const current = data.settings.templates && typeof data.settings.templates === 'object' ? data.settings.templates : {};
       const added = Object.keys(settings.templates).filter((k) => mode === 'replace' || !Object.hasOwn(current, k));
       if (added.length) {
@@ -450,8 +520,8 @@ function importBoard(store, { text, mode = 'merge', dryRun = false, actor = 'you
       }
     }
     result.guard = ctx.guard;
-    result.warnings = ctx.warnings.slice(0, 20);
-    return { result, nextTasks, nextNotes, nextSettings };
+    result.warnings = warnings.slice(0, 20);
+    return { result, nextTasks, nextNotes, nextSettings, nextArchived, swapArchive };
   };
 
   if (dryRun) return plan(store.fresh()).result;
@@ -466,6 +536,8 @@ function importBoard(store, { text, mode = 'merge', dryRun = false, actor = 'you
     data.tasks = p.nextTasks;
     data.notes = p.nextNotes;
     Object.assign(data.settings, p.nextSettings);
+    // Inside the lock, and before the workspace file is written: an archive that cannot be written stops the whole import.
+    if (p.nextArchived.length || mode === 'replace') archive.importTasks(store, data, p.nextArchived, { replace: p.swapArchive, actor });
     if (data.agents[actor] || actor !== 'you') Store.seen(data, actor);
     Store.log(data, actor, 'board.imported', store.workspace, { mode, tasks: p.result.tasks.added, notes: p.result.notes.added });
     return p.result;

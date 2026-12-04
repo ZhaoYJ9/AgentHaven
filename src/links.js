@@ -14,6 +14,7 @@ const { Store, ConflictError, ValidationError } = require('./store');
 
 const TYPES = ['discovered-from', 'duplicates', 'supersedes', 'relates-to'];
 const MAX_LINKS = 20;
+const ID_RE = /^[\w-]{1,80}$/;
 const INVERSE = { 'discovered-from': 'led-to', duplicates: 'duplicated-by', supersedes: 'superseded-by', 'relates-to': 'relates-to' };
 
 // Adds a link inside a lock. Returns false when it was there already.
@@ -30,6 +31,8 @@ function linkTasks(store, id, { actor, to, type = 'relates-to', remove = false }
   if (typeof actor !== 'string' || !actor.trim()) throw new ValidationError('actor is required');
   if (!TYPES.includes(type)) throw new ValidationError(`type must be one of ${TYPES.join(', ')}`);
   if (typeof to !== 'string' || !to.trim()) throw new ValidationError('to is required: the id of the other task');
+  // A link target is a task id and nothing else: free text never lands in a link, a log line or an error.
+  if (!ID_RE.test(to)) throw new ValidationError('to must be a task id, e.g. task_3f9a1c2b4d5e');
   if (to === id) throw new ValidationError('a task cannot link to itself');
   return store.withLock((data) => {
     const task = Store.findTask(data, id);
@@ -69,7 +72,7 @@ function install(StoreClass) {
   StoreClass.prototype.createTask = function createTaskWithLink(opts = {}) {
     const { discoveredFrom, ...rest } = opts || {};
     if (discoveredFrom === undefined || discoveredFrom === null || discoveredFrom === '') return createTask.call(this, rest);
-    if (typeof discoveredFrom !== 'string') throw new ValidationError('discoveredFrom must be a task id');
+    if (typeof discoveredFrom !== 'string' || !ID_RE.test(discoveredFrom)) throw new ValidationError('discoveredFrom must be a task id, e.g. task_3f9a1c2b4d5e');
     Store.findTask(this.read(), discoveredFrom); // refuse before anything is created
     const task = createTask.call(this, rest);
     return this.withLock((data) => {
@@ -91,4 +94,4 @@ function install(StoreClass) {
   };
 }
 
-module.exports = { linkTasks, resolve, install, TYPES };
+module.exports = { linkTasks, resolve, install, TYPES, MAX_LINKS, ID_RE };

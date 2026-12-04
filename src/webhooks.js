@@ -50,6 +50,10 @@ function clean(hook, i) {
   const allowRemote = hook.allowRemote === true;
   const problem = urlProblem(hook.url, allowRemote);
   if (problem) throw new ValidationError(problem);
+  // The URL is kept in the workspace file and shown in lists; Guard would cut a key out of it and the
+  // deliveries would go nowhere, so a URL with a key in it is refused instead.
+  const found = inspect(hook.url).secrets;
+  if (found.length) throw new ValidationError(`the webhook url holds what looks like a secret (${found.join(', ')}); leave it out: every delivery is signed with the webhook's secret (X-AgentHaven-Signature)`);
   const events = hook.events === undefined ? ['*'] : hook.events;
   if (!Array.isArray(events) || !events.length || events.length > LIMITS.events || events.some((e) => typeof e !== 'string' || !EVENT_RE.test(e))) {
     throw new ValidationError('webhook events must be a list like ["task.done", "task.*", "message.sent"] or ["*"]');
