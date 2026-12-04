@@ -1166,3 +1166,6 @@ class Store {
 require('./guard').install(Store);
 
 module.exports = { ESCALATE_AT, Store, ConflictError, ValidationError, NotFoundError, STATUSES, ACTIVE, AGENT_KINDS, defaultDataDir, overlaps, normFile };
+
+// Reservations, stale-work recovery, the archive, links and the Definition of Done (after the exports: they require this file).
+require('./extensions').install(Store);

@@ -81,6 +81,7 @@ Usage:
   agenthaven radar                                           files changed on more than one active branch
   agenthaven dream        [--workspace name]                 look back at past mistakes now and propose lessons
   agenthaven dream --prompt                                  print the instructions for a Claude (or other LLM) dreaming agent
+${require('../src/cli-extra').HELP}
 
 Scripts and training jobs can use the HTTP API of "serve" with the header
 X-AgentHaven-Agent: <name> (see examples/report_progress.py).
@@ -109,7 +110,8 @@ const requireKnownWorkspace = (name) => {
 // The commands people type, for the "Did you mean" hint on a typo. Keep it in
 // step with the switch below; `run-checks` is internal and left out (#209).
 const COMMANDS = ['serve', 'mcp', 'tools', 'connect', 'config', 'link', 'unlink', 'sync', 'instructions',
-  'board', 'status', 'repo', 'checks', 'radar', 'dream', 'hook', 'version', 'help'];
+  'board', 'status', 'repo', 'checks', 'radar', 'dream', 'hook', 'version', 'help',
+  ...require('../src/cli-extra').COMMANDS];
 // Edit distance where swapping two neighbouring letters counts as one edit, so
 // `stauts` is one edit from `status`.
 const editDistance = (a, b) => {
@@ -329,8 +331,13 @@ switch (cmd) {
     console.log(require('../package.json').version);
     break;
   case 'hook': // called by editor hooks (the Claude Code plugin); reads JSON on stdin
-    require('../src/hooks').run(positional[0], { store, agent: flag('agent', process.env.AGENTHAVEN_AGENT || 'claude-code') })
+    require('../src/hooks').run(positional[0], { store, agent: flag('agent', process.env.AGENTHAVEN_AGENT || 'claude-code'), explicitAgent: flag('agent', process.env.AGENTHAVEN_AGENT), workspace })
       .then((code) => { process.exitCode = code; });
+    break;
+  // Reservations, stale work, archive, links, policy and webhooks (src/cli-extra.js); all print JSON.
+  case 'reserve': case 'release': case 'reservations': case 'stale': case 'archive': case 'restore': case 'relate': case 'policy': case 'dod': case 'webhooks':
+    Promise.resolve().then(() => require('../src/cli-extra').run(cmd, positional, { store, agent: flag('agent', process.env.AGENTHAVEN_AGENT) }))
+      .then((out) => { console.log(JSON.stringify(out, null, 2)); if (out && out.ok === false) process.exitCode = 1; }, report);
     break;
   case 'help': case '--help': case '-h':
     console.log(HELP);

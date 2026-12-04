@@ -106,6 +106,19 @@ HTTP schemas; existing Store validation remains authoritative.
 | `GET` | `/api/workboard` | Inspect linked folder and instructions; Agent | None; no MCP equivalent |
 | `POST` | `/api/workboard` | Link/create folder and start sync; Agent | Absolute `dir`; no MCP equivalent |
 | `DELETE` | `/api/workboard` | Stop sync and unlink folder; Agent | Empty body; no MCP equivalent |
+| `GET` | `/api/reservations` | List file reservations in force; Agent | Query `agent`; [`list_reservations`](../src/mcp.js) |
+| `POST` | `/api/reservations` | Reserve files, folders or globs for a while; Agent | `paths` and/or `globs`, optional `ttlMinutes` (1–480, default 30), `task` (one you hold); [`reserve_files`](../src/mcp.js) |
+| `POST` | `/api/reservations/release` | End reservations early; Agent (another agent's only as Authority, by `id`) | One of `id`, `task`, `paths`, `globs`, `all: true`; [`release_files`](../src/mcp.js) |
+| `GET` | `/api/stale` | Blocked/review tasks whose holder is gone, with a context pack, and those about to go stale; Agent | Query `limit` (default 20, max 50); [`stale_tasks`](../src/mcp.js) |
+| `GET` | `/api/archive` | Page through archived tasks with a summary, or read one in full; Agent | Query `q`, `id`, `offset`, `limit` (default 20, max 100); [`list_archive`](../src/mcp.js) |
+| `POST` | `/api/tasks/:id/archive` | Move a done task to the archive; its assignee or creator, or Authority | Task id; [`archive_task`](../src/mcp.js) |
+| `POST` | `/api/archive/:id/restore` | Bring an archived task back to the board; its assignee or creator, or Authority | Task id; [`restore_task`](../src/mcp.js) |
+| `POST` | `/api/tasks/:id/links` | Add or remove a typed link to another task; Agent | `to`, `type` (`discovered-from`, `duplicates`, `supersedes`, `relates-to`; default `relates-to`), `remove: true`; [`link_tasks`](../src/mcp.js) |
+| `GET` | `/api/policy` | Read the board policy; Agent | None; no MCP equivalent |
+| `PATCH` | `/api/policy` | Change the Definition of Done, `staleHours` or `archiveDays`; Human HTTP | `dod` (list of text), `staleHours` (0 = off), `archiveDays` (0 = off); no MCP equivalent |
+| `GET` | `/api/webhooks` | List webhooks (without secrets) and delivery counts; Human HTTP | None; no MCP equivalent |
+| `PUT` | `/api/webhooks` | Replace the webhook list; Human HTTP | `webhooks`: list of `{ id?, url, events?, allowRemote?, enabled?, secret? }`; a generated secret is returned once in `newSecrets`; no MCP equivalent |
+| `POST` | `/api/webhooks/:id/test` | Queue a `webhook.test` delivery; Human HTTP | Webhook id; no MCP equivalent |
 | `GET` | `/api/stream` | Subscribe to workspace changes; Agent | SSE, `change` events and keepalive comments; no MCP equivalent |
 
 Connection writes change actual client configuration. Repository/check settings
@@ -113,6 +126,15 @@ can cause local processes to run later. Use a scratch application home for
 experiments. A successful submit/check-start response is not a passing check
 receipt or a completed review. Protected paths still require a human reviewer;
 self-review is refused.
+
+`POST /api/tasks` also takes `discoveredFrom` (a task id), which links the new
+task to the one it was found in. Any non-GET request may carry an
+`Idempotency-Key` header (1–100 letters, digits, `.`, `_`, `:`, `-`): a repeat
+with the same key, actor, path and body gets the first answer and writes
+nothing again; the same key with a different body is a **409**. The last 500
+keys are kept per workspace, and an answer over 4 kB is kept as a pointer
+(`replayed: true` with the task id). See the guides for
+[reservations](guides/reservations.md) and [webhooks](guides/webhooks.md).
 
 ## A scratch task cycle with curl
 
