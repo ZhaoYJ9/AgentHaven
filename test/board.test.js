@@ -725,6 +725,18 @@ test('workboard: uncheck respects claim ownership and alive renews only owned cl
   assert.equal(run(`you: check ${id} 2`).ok, true, 'a human retains override authority');
   assert.equal(s.getTask(task.id).criteria[1].done, true);
 
+  const missing = run(`codex: check ${id}`);
+  assert.equal(missing.ok, false);
+  assert.equal(missing.message, 'write "check <task> <criterion number>"');
+  assert.equal(s.getTask(task.id).criteria[0].done, false);
+  assert.equal(s.getTask(task.id).criteria[1].done, true);
+  const missingUncheck = run(`CODEX: UNCHECK ${id}`);
+  assert.equal(missingUncheck.ok, false);
+  assert.equal(missingUncheck.message, 'write "uncheck <task> <criterion number>"');
+  assert.equal(s.getTask(task.id).criteria[1].done, true, 'a bare uncheck changes nothing');
+  assert.match(run(`codex: check ${id} 99`).message, /criterion 99 not found/);
+  assert.equal(run(`codex: check ${id} verified hashes`).ok, true, 'a criterion by its exact text still works');
+
   const lease = s.getTask(task.id).leaseUntil;
   assert.equal(run('intruder: alive').ok, true, 'a heartbeat with no claim is allowed');
   assert.equal(s.getTask(task.id).leaseUntil, lease, 'other agents cannot extend this lease');

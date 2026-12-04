@@ -338,7 +338,10 @@ function applyCommand(store, raw) {
         return { ok: true, message: `${r.progress ?? '—'}%${r.status === 'blocked' ? ` — BLOCKED: ${r.blockedReason}` : ''}` };
       }
       case 'check': case 'uncheck': {
-        const t = store.setCriterion(task(), { actor, criterion: more.join(' '), done: verb.toLowerCase() === 'check' });
+        const id = task();
+        const criterion = more.join(' ');
+        if (!criterion) throw new Error(`write "${verb.toLowerCase()} <task> <criterion number>"`);
+        const t = store.setCriterion(id, { actor, criterion, done: verb.toLowerCase() === 'check' });
         return { ok: true, message: `criteria ${t.criteria.filter((c) => c.done).length}/${t.criteria.length}` };
       }
       case 'done': case 'finish': {
