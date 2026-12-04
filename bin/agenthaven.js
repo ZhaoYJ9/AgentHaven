@@ -82,7 +82,7 @@ Usage:
   agenthaven repo <path> [--base main]                       human: the git repository this board works on
   agenthaven checks ["<command>" ...] [--workspace name]    list saved checks, or replace them with the commands given
   agenthaven checks --clear [--workspace name]              clear saved checks
-  agenthaven radar                                           files changed on more than one active branch
+  agenthaven radar        [--workspace name]                 files changed on more than one active branch
   agenthaven dream        [--workspace name]                 look back at past mistakes now and propose lessons
   agenthaven dream --prompt                                  print the instructions for a Claude (or other LLM) dreaming agent
   agenthaven task <list|ready|show|search|create|claim|next|progress|check|comment|done|release> [--agent name] [--json]
@@ -351,7 +351,10 @@ switch (cmd) {
     console.log(checks.length ? checks.map((c) => `- ${c.name}: ${c.command}`).join('\n') : 'No checks.');
     break;
   }
-  case 'radar': console.log(JSON.stringify(require('../src/git').radar(store()), null, 2)); break;
+  case 'radar':
+    requireKnownWorkspace(workspace);
+    console.log(JSON.stringify(require('../src/git').radar(store()), null, 2));
+    break;
   case 'run-checks': // started by AgentHaven itself in the background
     require('../src/checks').runReceipt(store(), positional[0], positional[1]).catch((err) => fail(err.message));
     break;
