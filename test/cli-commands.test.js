@@ -192,3 +192,26 @@ test('link refuses an existing file without saving it as the linked folder (#246
   assert.equal(created.status, 0, 'linking a non-existent folder still creates it');
   assert.ok(fs.existsSync(path.join(newDir, 'WORKBOARD.md')));
 });
+
+test('link refuses a folder already shared by another workspace (#269)', () => {
+  const { home, share, run } = fixture();
+  assert.equal(run('link', share, '--workspace', 'main').status, 0);
+  const board = path.join(share, 'WORKBOARD.md');
+  const before = fs.readFileSync(board, 'utf8');
+
+  const bad = run('link', share, '--workspace', 'mian');
+  assert.equal(bad.status, 1, 'linking a folder another workspace shares exits 1');
+  assert.equal(bad.stdout, '');
+  assert.equal(bad.stderr, `folder ${share} is already shared by workspace "main"; run "agenthaven unlink --workspace main" first\n`);
+  assert.ok(!fs.existsSync(path.join(home, 'mian.json')), 'no workspace file was created');
+  assert.equal(fs.readFileSync(board, 'utf8'), before, 'the board was not rewritten');
+
+  const again = run('link', share, '--workspace', 'main');
+  assert.equal(again.status, 0, 'the owning workspace can re-link its folder');
+  assert.match(fs.readFileSync(board, 'utf8'), /^# Workboard — main/);
+
+  const free = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-cli-free-'));
+  const created = run('link', free, '--workspace', 'mian');
+  assert.equal(created.status, 0, 'a new workspace can link a free folder');
+  assert.match(fs.readFileSync(path.join(free, 'WORKBOARD.md'), 'utf8'), /^# Workboard — mian/);
+});
