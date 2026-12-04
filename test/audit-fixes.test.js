@@ -580,7 +580,7 @@ test('mcp: unknown arguments are refused with the nearest valid name', () => {
   const t = me('create_task', { title: 'T', review: true });
   me('claim_task', { id: t.id });
   assert.equal(me('submit_for_review', { id: t.id, sumary: 'done', verification: 'ran it' }),
-    'INVALID: unknown argument "sumary" for submit_for_review; did you mean "summary"? Valid arguments: id, summary, verification, reviewer');
+    'INVALID: unknown argument "sumary" for submit_for_review; did you mean "summary"? Valid arguments: id, summary, verification, reviewer, requestId');
   assert.match(me('create_task', { title: 'x', depends_on: [t.id] }), /unknown argument "depends_on" for create_task; did you mean "dependsOn"\?/);
   assert.match(me('create_task', { title: 'x', budget: { cost: 5 } }), /unknown argument "budget.cost" for create_task; did you mean "costUsd"\?/);
   assert.match(me('create_task', { title: 'x', zzzzzzzz: 1 }), /unknown argument "zzzzzzzz" for create_task\. Valid arguments: title, description/);

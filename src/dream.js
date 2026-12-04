@@ -89,9 +89,12 @@ function digest(store, { since } = {}) {
     .map((t) => ({ ...brief(t), blockedReason: t.blockedReason, since: t.updatedAt }));
   const comments = events.filter((e) => e.action === 'task.commented').slice(-100).map((e) => ({ at: e.at, actor: e.actor, task: e.ref, text: e.detail }));
   const notes = data.notes.filter((n) => !n.quarantined).map((n) => ({ id: n.id, title: n.title, body: n.body.slice(0, 2000), tags: n.tags, author: n.author, createdAt: n.createdAt }));
+  // Typed links made in this period, and the size of the archive (the work itself is no longer on the board).
+  const links = pick('task.linked').slice(-200).map((e) => ({ at: e.at, by: e.actor, type: e.detail?.type, from: brief(task(e.ref)), to: brief(task(e.detail?.to)) }));
+  const archived = require('./archive').brief(store);
   return {
     since: from, until: data.seq, events: events.length,
-    sentBack, expired, overBudget, approved, handoffs, stuck, comments, notes,
+    sentBack, expired, overBudget, approved, handoffs, stuck, comments, notes, links, archived,
     openProposals: (data.dreams || []).flatMap((d) => d.proposals.filter((p) => p.status === 'proposed').map((p) => ({ id: p.id, kind: p.kind, title: p.title }))),
     guide: 'Look for patterns, not single events: the same kind of review feedback, the same area or agent stalling, budgets that are always too low, notes that repeat or contradict each other. Propose lessons that tell the next agent what to do differently, scoped to files or skills. Propose a task only when a root cause can be fixed once. Cite evidence (task ids). Skip anything already in openProposals or in the notes.',
   };
@@ -179,6 +182,26 @@ function heuristicProposals(d) {
     group.forEach((n) => merged.add(n.id));
     add({ kind: 'merge-notes', title: `Merge ${group.length} notes about "${group[0].title}"`,
       body: group.map((n) => n.body).sort((a, b) => b.length - a.length)[0], notes: group.map((n) => n.id), evidence: group.map((n) => n.id) });
+  }
+
+  // 7. Work that keeps uncovering more work (discovered-from links to one task).
+  const found = new Map();
+  for (const l of d.links || []) if (l.type === 'discovered-from' && l.to && l.from) found.set(l.to.id, [...(found.get(l.to.id) || []), l]);
+  for (const [id, list] of found) {
+    if (list.length < 2) continue;
+    const src = list[0].to;
+    const area = areaOf(src.files || []);
+    add({ kind: 'lesson', title: `"${src.title}" uncovered ${list.length} more tasks`,
+      body: `${list.length} tasks were discovered while working on it: ${list.map((l) => `"${l.from.title}"`).slice(0, 8).join(', ')}. Before starting similar work${area ? ` in ${area}` : ''}, list what is known to be missing and split it into tasks first.`,
+      scope: { files: area ? [area] : [], skills: src.skills || [] }, evidence: [id, ...list.map((l) => l.from.id)] });
+  }
+
+  // 8. Tasks that are created twice (duplicates links).
+  const dups = (d.links || []).filter((l) => l.type === 'duplicates' && l.to && l.from);
+  if (dups.length >= 2) {
+    add({ kind: 'lesson', title: 'Look for an existing task before creating one',
+      body: `${dups.length} tasks turned out to duplicate another: ${dups.map((l) => `"${l.from.title}" = "${l.to.title}"`).slice(0, 5).join('; ')}. Read list_tasks (and the archive) before create_task.`,
+      scope: { files: [], skills: [] }, evidence: dups.flatMap((l) => [l.from.id, l.to.id]) });
   }
   return out.slice(0, MAX_PROPOSALS);
 }

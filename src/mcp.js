@@ -221,6 +221,8 @@ const READ_ONLY = new Set(['get_context', 'list_tasks', 'get_task', 'list_agents
 for (const name of ['search_tasks', 'list_templates', 'doctor', 'export_board']) READ_ONLY.add(name);
 const DESTRUCTIVE = new Set(['delete_task']);
 const IDEMPOTENT = new Set(['heartbeat', 'check_criterion', 'register_agent', 'enable_tools']);
+// Reservations, stale work, the archive, links, and `requestId` on write tools (src/tools-extra.js).
+require('./tools-extra').register({ TOOLS, PROFILES, READ_ONLY, IDEMPOTENT });
 const titleOf = (name) => name.split('_').map((w, i) => (i ? w : w[0].toUpperCase() + w.slice(1))).join(' ');
 const annotationsOf = (name) => ({
   title: titleOf(name),
@@ -349,6 +351,7 @@ function createHandler({
   const session = crypto.randomUUID();
   let claimed = false;
   const enabled = parseProfiles(tools);
+  const resources = require('./resources').create({ store, actor: () => actor || 'agent', notify, protocol: () => protocol });
   const visible = () => {
     const names = new Set([...enabled].flatMap((p) => PROFILES[p]));
     return TOOLS.filter((t) => names.has(t.name));
@@ -403,7 +406,7 @@ function createHandler({
         roleProfiles();
         return reply({
           protocolVersion: protocol,
-          capabilities: { tools: { listChanged: true }, prompts: {} },
+          capabilities: { tools: { listChanged: true }, prompts: {}, resources: resources.capability },
           serverInfo: { name: 'agenthaven', title: 'AgentHaven', version: pkg.version },
           instructions: `${withLease(INSTRUCTIONS, store)} You appear on the board as "${actor}".`,
         });
@@ -435,17 +438,22 @@ function createHandler({
           return res ? reply(res) : fail(-32602, `Unknown prompt: ${msg.params?.name}`);
         } catch (err) { return fail(-32602, err.message); }
       }
+      case 'resources/list': case 'resources/templates/list': case 'resources/read': case 'resources/subscribe': case 'resources/unsubscribe': {
+        try { return reply(resources.handle(msg.method, msg.params || {})); } catch (err) { return fail(err.rpc || -32603, err.message); }
+      }
       default:
         return isNotification ? null : fail(-32601, `Method not found: ${msg.method}`);
     }
   }
   // Frees the board name when the session ends, so a new session gets it back.
   handle.close = () => {
+    resources.close();
     if (!claimed) return;
     claimed = false;
     try { store.releaseIdentity({ name: actor, session }); } catch { /* best effort */ }
   };
   handle.actor = () => actor;
+  handle.resources = resources;
   return handle;
 }
 

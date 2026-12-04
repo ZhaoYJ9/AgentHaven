@@ -1369,3 +1369,6 @@ require('./guard').install(Store);
 
 module.exports = { ESCALATE_AT, Store, ConflictError, ValidationError, NotFoundError, STATUSES, ACTIVE, AGENT_KINDS, defaultDataDir, overlaps, normFile };
 Object.assign(module.exports, { relFile, relInside, foldCase, isReservedKey, LEASE_MS });
+
+// Reservations, stale-work recovery, the archive, links and the Definition of Done (after the exports: they require this file).
+require('./extensions').install(Store);

@@ -59,13 +59,27 @@ function preToolUse(store, input = {}, { agent = 'claude-code', projectDir } = {
   if (!rel) return null;
   const me = selves(store, { agent, cwd: input.cwd });
   const claim = store.fileClaims().find((c) => !me.has(c.agent) && overlaps(rel, normFile(c.file)));
-  if (!claim) return null;
+  if (!claim) return reserved(store, rel, me);
   return {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'deny',
       permissionDecisionReason: `AgentHaven: ${claim.agent} is working on ${claim.file} (task ${claim.task} "${claim.title}", ${claim.status}). `
         + 'Do not edit it. Pick other work with next_task, ask them with send_message or comment_task, or wait until their task is done.',
+    },
+  };
+}
+
+// A reservation (reserve_files) is as binding as a task's file claim.
+function reserved(store, rel, me) {
+  const r = require('./reservations').holderOf(store, rel, me);
+  if (!r) return null;
+  return {
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'deny',
+      permissionDecisionReason: `AgentHaven: ${r.agent} reserved ${r.hit} until ${r.expiresAt} (reservation ${r.id}). `
+        + 'Do not edit it. Pick other work with next_task, ask them with send_message, or wait until the reservation ends.',
     },
   };
 }
@@ -108,7 +122,9 @@ const HOOKS = { 'session-start': sessionStart, 'pre-tool-use': preToolUse, stop 
 
 // Entry point for `agenthaven hook <event>`. Never throws and never blocks on an
 // AgentHaven error: the editor must keep working without us.
-async function run(event, { store, agent, input = process.stdin, output = process.stdout } = {}) {
+async function run(event, { store, agent, explicitAgent, workspace, input = process.stdin, output = process.stdout } = {}) {
+  // The git hooks are not editor hooks: no JSON on stdin, and a refusal is an exit code.
+  if (event === 'pre-commit' || event === 'install-pre-commit') return require('./precommit').run(event, { store, agent: explicitAgent, workspace });
   const fn = HOOKS[event];
   if (!fn) return 0;
   try {
@@ -120,4 +136,4 @@ async function run(event, { store, agent, input = process.stdin, output = proces
   return 0;
 }
 
-module.exports = { preToolUse, sessionStart, stop, run, boardPath, selves, HOOKS };
+module.exports = { preToolUse, sessionStart, stop, run, boardPath, selves, inside, related, HOOKS };

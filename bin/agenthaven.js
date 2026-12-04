@@ -92,6 +92,7 @@ Usage:
   agenthaven export       [--format json|jsonl|markdown] [--out file]   back up the board, or print it as Markdown for people
   agenthaven import <file> [--merge|--replace] [--dry-run]   read an export back (validated, Guard applied)
   agenthaven templates    [set <name> ...|remove <name>]     task templates for "task create --template" and create_task
+${require('../src/cli-extra').HELP}
 
 Scripts and training jobs can use the HTTP API of "serve" with the header
 X-AgentHaven-Agent: <name> (see examples/report_progress.py).
@@ -121,7 +122,8 @@ const requireKnownWorkspace = (name) => {
 // step with the switch below; `run-checks` is internal and left out (#209).
 const COMMANDS = ['serve', 'mcp', 'tools', 'connect', 'config', 'link', 'unlink', 'inbox-human', 'sync', 'instructions',
   'board', 'status', 'repo', 'checks', 'radar', 'dream', 'hook', 'version', 'help',
-  'task', 'brief', 'doctor', 'export', 'import', 'templates'];
+  'task', 'brief', 'doctor', 'export', 'import', 'templates',
+  ...require('../src/cli-extra').COMMANDS];
 // Edit distance where swapping two neighbouring letters counts as one edit, so
 // `stauts` is one edit from `status`.
 const editDistance = (a, b) => {
@@ -354,11 +356,16 @@ switch (cmd) {
     console.log(require('../package.json').version);
     break;
   case 'hook': // called by editor hooks (the Claude Code plugin); reads JSON on stdin
-    require('../src/hooks').run(positional[0], { store, agent: flag('agent', process.env.AGENTHAVEN_AGENT || 'claude-code') })
+    require('../src/hooks').run(positional[0], { store, agent: flag('agent', process.env.AGENTHAVEN_AGENT || 'claude-code'), explicitAgent: flag('agent', process.env.AGENTHAVEN_AGENT), workspace })
       .then((code) => { process.exitCode = code; });
     break;
   case 'task': case 'brief': case 'doctor': case 'export': case 'import': case 'templates':
     process.exitCode = require('../src/cli').run(cmd, rawArgs);
+    break;
+  // Reservations, stale work, archive, links, policy and webhooks (src/cli-extra.js); all print JSON.
+  case 'reserve': case 'release': case 'reservations': case 'stale': case 'archive': case 'restore': case 'relate': case 'policy': case 'dod': case 'webhooks':
+    Promise.resolve().then(() => require('../src/cli-extra').run(cmd, positional, { store, agent: flag('agent', process.env.AGENTHAVEN_AGENT) }))
+      .then((out) => { console.log(JSON.stringify(out, null, 2)); if (out && out.ok === false) process.exitCode = 1; }, report);
     break;
   case 'help': case '--help': case '-h':
     console.log(HELP);
