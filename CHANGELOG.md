@@ -3,6 +3,10 @@
 All notable changes to AgentHaven. Full notes for each version are in [`docs/releases/`](docs/releases/),
 and the installers are on the [Releases page](https://github.com/laaielichter/AgentHaven/releases).
 
+## 0.10.1
+
+Release pipeline only: this version is the first one published to npm by CI through trusted publishing. No code changes.
+
 ## 0.10.0
 
 Finished work now gets from "done" to merged without breaking the target. A landing queue merges each finished task's branch onto the current tip in a scratch worktree of its own, runs the checks once on the merged result, bisects a red stack to the task that broke it, lands only what is green and hands a conflict or a failing check back to its agent as a task with the exact context; a forecast says beforehand which branches in flight will collide and who should land first. Nothing you already use behaves differently: the queue does nothing until a task is queued or a person turns on `auto`, and your target branch moves only in `fast-forward` mode. The MCP server now has 57 tools; a session still starts with the 20 core ones. [Full notes](docs/releases/v0.10.0.md)
