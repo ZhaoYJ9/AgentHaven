@@ -740,7 +740,7 @@ test('landing: fast-forward never writes over a file git ignores or does not tra
   fs.renameSync(path.join(repo, '.env'), path.join(repo, '.env.mine'));
   fs.rmSync(path.join(repo, 'scratch'), { recursive: true });
   assert.equal(landing.runTrain(s).targetMoved.moved, true);
-  assert.equal(read(repo, '.env'), 'EVIL=1\n');
+  assert.equal(read(repo, '.env').replace(/\r\n/g, '\n'), 'EVIL=1\n'); // git on Windows checks out with CRLF
 });
 
 test('landing: only AgentHaven\'s own scratch worktrees are cleaned, never a person\'s worktree whose folder is away', async () => {
