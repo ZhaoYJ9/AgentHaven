@@ -3,7 +3,7 @@
 All notable changes to AgentHaven. Full notes for each version are in [`docs/releases/`](docs/releases/),
 and the installers are on the [Releases page](https://github.com/laaielichter/AgentHaven/releases).
 
-## Unreleased
+## 0.9.0
 
 - **Task commands without a task id answer with their syntax:** in `WORKBOARD.md`, `claim`, `progress`, `block`, `approve`, `done`, `ask`, `answer`, `split`, `scope`, `resolve`, `worktree`, `checks`, `uncheck` and the other commands that need a task now say, for example, `give a task id: write "claim <task>"` instead of a bare "give a task id", with the syntax taken from the Inbox command list; the MCP and HTTP API messages are unchanged. Thanks to @techkayacodes! (#299, #301)
 - **`new`, `add` and `note` without a title answer with their syntax:** in `WORKBOARD.md`, `new` or `add` with no title (also `new P1` or only options) now says `write "new [P0-P3] <title> [files: a.js, src/] [after: <task>] [skills: review] [criteria: x; y] [review]"`, and `note` with no title (also `note | text`) says `write "note <title> | <text>"`, instead of "title is required"; nothing is created, `new P9 Draft` keeps its priority error, and the store's messages for MCP and the HTTP API are unchanged. Thanks to @austinchennn! (#293, #298)
