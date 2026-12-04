@@ -683,7 +683,7 @@ test('landing: a schedule held back by a stop notices a fix on the landing branc
   assert.equal(sched.started.length, 0, 'nothing changed: the stop holds');
   // The person merges main into the landing branch, as the message says.
   git(repo, 'checkout', '-q', 'agenthaven/landed');
-  spawnSync('git', ['merge', 'main'], { cwd: repo });
+  spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'merge', 'main'], { cwd: repo }); // conflicts on purpose; resolved below
   write(repo, 'src/calc.js', CALC.replace('return a + b;', 'return Number(a) + Number(b) + 0;'));
   commitAll(repo, 'merge main');
   git(repo, 'checkout', '-q', 'main');
