@@ -530,3 +530,37 @@ test('landing: one run at a time, and a run that died does not block the next', 
   assert.equal(run.landed.length, 1);
   assert.deepEqual(fs.readdirSync(root), [], 'the lock and the left-over scratch folder are gone');
 });
+
+test('landing: a target and a landing branch that no longer merge stop the queue for a person', async () => {
+  const { repo, s } = setup({ withChecks: false });
+  const fast = await done(s, 'cursor', 'Make add accept strings', ['src/calc.js'], (d) => write(d, 'src/calc.js', CALC.replace('return a + b;', 'return Number(a) + Number(b);')));
+  landing.enqueue(s, fast.id, { actor: 'cursor' });
+  assert.equal(landing.runTrain(s).landed.length, 1);
+  // The person changes the same line on main instead of taking the landed work.
+  write(repo, 'src/calc.js', CALC.replace('return a + b;', 'return a + b + 0;'));
+  commitAll(repo, 'by hand');
+  const one = await done(s, 'codex', 'Add one', ['src/one.js'], (d) => write(d, 'src/one.js', '1\n'));
+  landing.enqueue(s, one.id, { actor: 'codex' });
+  const landedBefore = git(repo, 'rev-parse', 'agenthaven/landed');
+  const run = landing.runTrain(s);
+  assert.equal(run.stopped.reason, 'diverged');
+  assert.match(run.stopped.detail, /main and agenthaven\/landed both moved and no longer merge: src\/calc\.js/);
+  assert.deepEqual([run.landed.length, run.queued], [0, 1]);
+  assert.equal(git(repo, 'rev-parse', 'agenthaven/landed'), landedBefore);
+  assert.deepEqual(scratchLeft(repo), []);
+  assert.equal(landing.status(s).lastRun.stopped, 'diverged');
+});
+
+test('landing forecast: a changed signature that another branch calls is a pair, with the changer first', () => {
+  const { s } = setup();
+  const sig = work(s, 'gemini', 'Give add a third argument', ['src/calc.js'], (d) => write(d, 'src/calc.js', CALC.replace('function add(a, b) {\n  return a + b;', 'function add(a, b, c) {\n  return a + b + c;')));
+  const user = work(s, 'claude', 'Add sum', ['src/sum.js'], (d) => write(d, 'src/sum.js', "'use strict';\nconst { add } = require('./calc');\nmodule.exports = { sum: (xs) => xs.reduce((t, x) => add(t, x), 0) };\n"));
+  const f = landing.forecast(s);
+  assert.equal(f.pairs.length, 1);
+  assert.deepEqual([f.pairs[0].kind, f.pairs[0].risk], ['signature', 'medium']);
+  assert.deepEqual(f.pairs[0].signatures, [{ symbol: 'add', file: 'src/calc.js', changedBy: sig.id, usedBy: user.id }]);
+  assert.equal(f.pairs[0].first.id, sig.id);
+  assert.deepEqual(f.order.map((o) => o.id), [sig.id, user.id]);
+  assert.deepEqual(f.order[1].after, [sig.id]);
+  assert.match(f.advice, /The branches merge, but some touch the same code/);
+});
