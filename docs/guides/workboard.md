@@ -550,7 +550,7 @@ gemini: goal Publish it
 
 Syntax: `resolve <task> [decision]`.
 
-After three submit/reject cycles, Draft is escalated. The human actor you resolves it. Gemini is neither the lead nor a human. Resolution records the decision and resets escalation counters; it does not mark the task done.
+After three submit/reject cycles, Draft is escalated. The human actor you resolves it; a `you:` line acts as the human only after the owner ran `agenthaven inbox-human on` (without it, the line gets the same refusal as gemini's, and the lead or the dashboard can resolve it instead). Gemini is neither the lead nor a human. Resolution records the decision and resets escalation counters; it does not mark the task done.
 
 Example and actual result:
 

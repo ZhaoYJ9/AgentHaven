@@ -304,15 +304,33 @@ class Store {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
       }
     }
+    const mine = Store.stamp(lock);
     try {
+      const before = Store.stamp(this.file);
       const data = this.read();
       this.reap(data);
       const result = fn(data);
       data.clock = this.now(); // time of the last write: shows a computer that slept or a clock that moved
+      // A write that ran longer than the stale-lock limit can find that another
+      // process broke the lock and wrote in the meantime. Writing now would undo
+      // that write, so this one is given up instead.
+      if (Store.stamp(this.file) !== before || Store.stamp(lock) !== mine) throw new Error('workspace is busy, try again (another process wrote while this change was being made; nothing was saved)');
       this.write(data);
       return result;
     } finally {
-      fs.rmdirSync(lock);
+      // Remove the lock only while it is still the one this process made.
+      if (Store.stamp(lock) === mine) fs.rmdirSync(lock);
+    }
+  }
+
+  // Identity of a file or folder as it is on disk now: changes when it is replaced or written.
+  static stamp(file) {
+    try {
+      const s = fs.statSync(file, { bigint: true });
+      return `${s.ino}:${s.mtimeNs}:${s.birthtimeNs}:${s.size}`;
+    } catch (err) {
+      if (err.code === 'ENOENT') return null;
+      throw err;
     }
   }
 
@@ -934,12 +952,13 @@ class Store {
     }
     if (applied.status === 'review' && task.status !== 'review') throw new ConflictError('use submit_for_review: it records how the work was verified and picks a reviewer', task);
     const over = Store.overBudget(next);
-    if (over && task.status === 'blocked' && next.status === 'doing') throw new ConflictError(`Budget exceeded: ${over}. ${who[0].toUpperCase()}${who.slice(1)} raises the budget or stops the task.`, task);
+    // A task blocked for its budget stays blocked (not todo, doing or done) until a person or the lead decides.
+    if (over && task.status === 'blocked' && next.status !== 'blocked') throw new ConflictError(`Budget exceeded: ${over}. ${who[0].toUpperCase()}${who.slice(1)} raises the budget or stops the task.`, task);
   }
 
   static claimInLock(store, data, task, actor) {
     if (task.status === 'done') throw new ConflictError('task is already done', task);
-    if (task.status === 'blocked' && Store.overBudget(task) && !Store.isAuthority(data, actor)) throw new ConflictError(`Budget exceeded: ${Store.overBudget(task)}. Only a human or the lead raises the budget or stops the task.`, task);
+    if (Store.overBudget(task) && !Store.isAuthority(data, actor)) throw new ConflictError(`Budget exceeded: ${Store.overBudget(task)}. Only a human or the lead raises the budget or stops the task.`, task);
     if (task.assignee && task.assignee !== actor) throw new ConflictError(`task is already claimed by ${task.assignee}`, task);
     const kids = data.tasks.filter((t) => t.parent === task.id && t.status !== 'done');
     if (kids.length) throw new ConflictError(`this task is split into subtasks; claim one of them: ${kids.map((k) => `"${k.title}" (${k.id})`).join(', ')}`, task);
@@ -1017,6 +1036,9 @@ class Store {
         if (!task.skills.includes(skill)) task.skills.push(skill);
         target = pick ? pick.name : null;
       }
+      // A task blocked for its budget can go back to the board, still blocked, but not on to another agent.
+      const overBudget = task.status === 'blocked' && Store.overBudget(task) && !Store.isAuthority(data, actor);
+      if (overBudget && target) throw new ConflictError(`Budget exceeded: ${Store.overBudget(task)}. Only a human or the lead raises the budget or stops the task; hand it back to the board without "to" to let go of it.`, task);
       if (target) Store.assertFilesFree(data, id, target, task.files);
       // Ping-pong: handing a task straight back to the agent who just handed it to you.
       const last = task.handoffs[task.handoffs.length - 1];
@@ -1027,7 +1049,7 @@ class Store {
       if (target && target !== actor) Store.message(data, { from: actor, to: target, body: `Handed "${task.title}" to you: ${summary}${nextSteps ? ` — next: ${nextSteps}` : ''}`, task: id, kind: 'handoff' });
       const entry = { at: now(), from: actor, to: target, summary, nextSteps: optionalText(nextSteps, 'nextSteps') || '' };
       task.handoffs.push(entry);
-      Object.assign(task, { assignee: target, status: target ? 'doing' : 'todo', updatedAt: now(), lastActor: actor, version: task.version + 1 });
+      Object.assign(task, { assignee: target, status: overBudget ? 'blocked' : target ? 'doing' : 'todo', updatedAt: now(), lastActor: actor, version: task.version + 1 });
       this.lease(task);
       Store.seen(data, actor);
       Store.log(data, actor, 'task.handoff', id, { to: target, summary });
@@ -1045,6 +1067,8 @@ class Store {
       const made = [];
       for (const part of parts) {
         const p = typeof part === 'string' ? { title: part } : part || {};
+        // A subtask keeps the review its parent needs unless a human or the lead says otherwise.
+        if (p.review !== undefined && !p.review && parent.review && !Store.isAuthority(data, actor)) throw new ConflictError('a subtask of a task that needs review needs review too; only a human or the lead turns review off', parent);
         const child = upgradeTask({
           id: newId('task'), title: requireText(p.title, 'subtask title', 200), description: optionalText(p.description, 'description') || '',
           status: 'todo', priority: p.priority === undefined ? parent.priority : priorityOf(p.priority), assignee: null,
@@ -1122,6 +1146,7 @@ class Store {
     return this.withLock((data) => {
       const task = Store.findTask(data, id);
       if (task.assignee !== actor) throw new ConflictError(task.assignee ? `only ${task.assignee} can submit this task` : 'claim the task first', task);
+      if (task.status === 'blocked' && Store.overBudget(task) && !Store.isAuthority(data, actor)) throw new ConflictError(`Budget exceeded: ${Store.overBudget(task)}. Only a human or the lead raises the budget or stops the task.`, task);
       let who = reviewer ? requireText(reviewer, 'reviewer', 100) : task.reviewer;
       if (!who || who === 'auto' || who.startsWith('skill:')) {
         const skill = who?.startsWith('skill:') ? who.slice(6) : 'review';
@@ -1177,6 +1202,9 @@ class Store {
       this.lease(task);
       Store.seen(data, actor);
       Store.log(data, actor, approve ? (finished ? 'task.approved' : 'task.approval') : 'task.changes_requested', id, comment || '');
+      // Every task that reaches done says so with `task.done`, also when the last approval closed it,
+      // so a webhook or a reader of the log that waits for task.done sees it.
+      if (finished) Store.log(data, actor, 'task.done', id, { status: 'done', via: 'review' });
       return task;
     });
   }

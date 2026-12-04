@@ -559,7 +559,7 @@ test('MCP: the new tools are declared, annotated and in the right profiles', () 
   assert.ok(all.create_task.inputSchema.properties.template);
   assert.deepEqual(Object.keys(all.search_tasks.inputSchema.properties), ['query', 'status', 'limit', 'notes']);
   assert.deepEqual(Object.keys(all.export_board.inputSchema.properties), ['format', 'cursor', 'limit']);
-  assert.deepEqual(Object.keys(all.import_board.inputSchema.properties), ['text', 'mode', 'dryRun']);
+  assert.deepEqual(Object.keys(all.import_board.inputSchema.properties), ['text', 'mode', 'dryRun', 'requestId']);
   assert.deepEqual(Object.keys(all.brief.inputSchema.properties), ['peek']);
   for (const t of Object.values(all)) assert.ok(t.description.length <= 420, `${t.name}: ${t.description.length} characters`);
 

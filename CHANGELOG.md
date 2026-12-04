@@ -3,6 +3,21 @@
 All notable changes to AgentHaven. Full notes for each version are in [`docs/releases/`](docs/releases/),
 and the installers are on the [Releases page](https://github.com/laaielichter/AgentHaven/releases).
 
+## 0.10.2
+
+Fixes from an audit of the last releases. Nothing new to learn; a few things are stricter.
+
+- **Reservations can no longer stall the board:** one agent holds at most 20 reservations and a board at most 1000 reserved paths and globs, and a glob is first checked on its fixed start and end, so a claim, the edit hook and the pre-commit hook stay fast. A write that takes longer than the stale-lock limit and finds that another process wrote meanwhile now gives up with "workspace is busy, try again" instead of overwriting that write.
+- **The ready queue no longer skips a task** when an agent claims the rows of the page it just read and then asks for the next page. The cursor remembers where its last row stood in the queue.
+- **A task on files another agent reserved is not shown as ready:** `list_tasks ready=true`, the brief and `task ready` now list it as waiting, with the reservation and who holds it, like `next_task` and `claim_task` already did.
+- **`task.done` is logged when the last approval finishes a task,** so a webhook for `task.done` also fires for tasks that needed review.
+- **Strict MCP arguments accept what the tools really take:** `split_task` parts take `priority` and `review` again, `list_dreams` takes `status`, and every write tool (also `set_goal`, `resolve_escalation`, `take_lead`, `import_board`, `submit_dream`, `run_checks`, `create_worktree`, `check_scope`, `heartbeat` and `register_agent`) takes `requestId`. A subtask of a task that needs review cannot turn review off unless a person or the lead asks.
+- **The budget gate holds:** a task blocked for its budget cannot be set to todo, doing or done, submitted for review, handed to another agent or claimed again until a person or the lead raises the budget. The worker can still hand it back to the board.
+- **An import by the lead no longer speaks for a person:** names of people in the file (answers, comments, approvals, `reviewedBy`) are recorded as `import`, approvals by people are dropped, and new open tasks get the board's Definition of Done.
+- **Webhook deliveries end after 5 seconds in total,** also when a receiver keeps sending a byte now and then.
+- **Search:** the word "task" no longer matches every task through its id (ids are searched only for terms that look like an id), and a snippet shows the match even when letters before it change length in lower case (such as Turkish İ).
+- **Docs:** the two-agents tutorial and its `demo.sh` turn on `inbox-human` before the `you: goal` line and check that the goal is set; the WORKBOARD.md guide says that `you: resolve` needs `inbox-human on`; the `enable_tools` description names the tools in each profile.
+
 ## 0.10.1
 
 Release pipeline only: this version is the first one published to npm by CI through trusted publishing. No code changes.
