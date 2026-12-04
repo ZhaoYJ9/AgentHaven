@@ -8,7 +8,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { Store, defaultDataDir } = require('./store');
+const { Store, defaultDataDir, isReservedKey } = require('./store');
 const workboard = require('./workboard');
 const dreams = require('./dream');
 const checks = require('./checks');
@@ -168,7 +168,7 @@ function createServer({ store, dataDir, human = 'you', onError = () => {}, dream
     ['GET', /^\/api\/activity$/, (q, b, a) => a.s.activity({ limit: Number(q.get('limit')) || 50 })],
     ['GET', /^\/api\/workboard$/, (q, b, a) => {
       const dir = a.s.getSettings().workboardDir || null;
-      return { dir, linked: watchers.has(a.s.workspace), instructions: dir ? workboard.agentInstructions(dir) : null };
+      return { dir, linked: watchers.has(a.s.workspace), inboxHuman: a.s.getSettings().inboxHuman === true, instructions: dir ? workboard.agentInstructions(dir) : null };
     }],
     ['POST', /^\/api\/workboard$/, (q, b, a) => {
       if (typeof b.dir !== 'string' || !path.isAbsolute(b.dir)) throw Object.assign(new Error('dir must be an absolute folder path'), { code: 'INVALID' });
@@ -179,6 +179,7 @@ function createServer({ store, dataDir, human = 'you', onError = () => {}, dream
       link(a.s, dir);
       return { dir, linked: true, instructions: workboard.agentInstructions(dir) };
     }],
+    ['PATCH', /^\/api\/workboard$/, (q, b, a) => a.s.setInboxHuman({ actor: a.actor, on: b.inboxHuman })],
     ['DELETE', /^\/api\/workboard$/, (q, b, a) => { a.s.setSettings({ workboardDir: null }, a.actor); link(a.s, null); return { linked: false }; }],
     ['GET', /^\/api\/search$/, (q, b, a) => board.searchTasks(a.s, { query: q.get('q') ?? undefined, status: q.get('status') || undefined, limit: q.get('limit') ?? undefined, notes: q.get('notes') ?? undefined })],
     ['GET', /^\/api\/brief$/, (q, b, a) => board.brief(a.s, { actor: a.actor, markSeen: a.asAgent && q.get('peek') !== 'true' })],
@@ -221,6 +222,7 @@ function createServer({ store, dataDir, human = 'you', onError = () => {}, dream
       try { s = pick(url.searchParams); } catch (err) { return send(400, { error: err.message }); }
       const header = req.headers['x-agenthaven-agent'];
       if (header !== undefined && !AGENT_RE.test(header)) return send(400, { error: 'X-AgentHaven-Agent may use letters, digits, . _ - @' });
+      if (header !== undefined && isReservedKey(header)) return send(400, { error: `X-AgentHaven-Agent "${header}" is a reserved word; pick another name` });
       const ctx = { s, actor: header || human, asAgent: header !== undefined };
       if (url.pathname === '/api/stream' && req.method === 'GET') return stream(req, res, s);
       if (url.pathname === '/api/stream') return send(405, { error: `${req.method} is not allowed on /api/stream; use GET` }, 'application/json', { Allow: 'GET' });

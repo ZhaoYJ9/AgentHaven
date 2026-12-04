@@ -92,7 +92,7 @@ For manual configuration, see the [MCP client setup guide](docs/guides/clients.m
 
 ## Status
 
-Version 0.6 (alpha): agent apps connect by themselves (Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, Gemini CLI, Codex, LM Studio, Zed); a desktop app for Windows and macOS with updates from the dashboard, multiple workspaces and a live dashboard; a Claude Code plugin with hooks and slash commands. Installers are signed once the signing secrets are configured (see below).
+Alpha (the current version is on the [Releases page](https://github.com/laaielichter/AgentHaven/releases)): agent apps connect by themselves (Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, Gemini CLI, Codex, LM Studio, Zed); a desktop app for Windows and macOS with updates from the dashboard, multiple workspaces and a live dashboard; a Claude Code plugin with hooks and slash commands. Installers are signed once the signing secrets are configured (see below).
 
 ## Install
 
@@ -242,7 +242,9 @@ Only a human applies or dismisses proposals, unless auto-apply is on.
 
 - Only the agent holding a task (or a human, or the lead) can change, hand off or finish it. Others comment on it or ask a question.
 - Submitting for review requires saying how the work was verified.
-- A claim lasts 30 minutes after the agent's last activity (`AGENTHAVEN_LEASE_MINUTES` changes this). Every tool call, progress report or heartbeat renews it.
+- A claim lasts 30 minutes after the agent's last activity (`AGENTHAVEN_LEASE_MINUTES` changes this). Every tool call, progress report or heartbeat renews it. A computer that slept does not cost a claim: after a long silence of the whole workspace a holder gets one more lease period, once.
+- The gates of a task (review, acceptance criteria, budget, number of approvals) are loosened only by a human or the lead; a task is deleted by its holder, its creator while unclaimed, a human or the lead. Only a person gives an agent the kind `human`, and a line in `WORKBOARD.md` never acts as a human.
+- Each workspace file keeps its previous version next to it as `<workspace>.json.bak`. If the file is ever damaged, AgentHaven says so, names the backup and how to restore it, and changes nothing by itself.
 - A task with acceptance criteria is done only when all are checked. A task marked *review* is done only after someone else approves it; nobody approves their own work.
 - When reported usage passes a task's budget, the task is blocked until a human raises the budget or stops it.
 - Every change carries a version, so concurrent edits never silently overwrite each other.

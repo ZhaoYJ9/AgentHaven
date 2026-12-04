@@ -77,7 +77,7 @@ function diagnose(store, { fix = false, actor = 'you', root = path.join(__dirnam
     const expired = data.tasks.filter((t) => t.status === 'doing' && t.assignee && t.leaseUntil && Date.parse(t.leaseUntil) <= store.now());
     if (expired.length) {
       const f = add('leases', 'warn', `${expired.length} claim(s) have expired and are not released yet: ${some(expired.map((t) => `${t.id} (${t.assignee})`))}.`, { tasks: expired.slice(0, 20).map((t) => t.id),
-        fix: 'Any write to the board releases them; to do it now: agenthaven doctor --fix', fixable: true });
+        fix: 'Any write to the board releases them (after a long silence, such as a computer that slept, the holder gets one more lease first); to do it now: agenthaven doctor --fix', fixable: true });
       repair(f, () => store.withLock(() => {}));
     } else add('leases', 'ok', 'No expired claims.');
 

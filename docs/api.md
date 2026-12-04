@@ -57,7 +57,7 @@ HTTP schemas; existing Store validation remains authoritative.
 | `POST` | `/api/tasks/next` | Select and normally claim next task; Agent | `claim` defaults true, optional `skills`; [`next_task`](../src/mcp.js) (MCP claim default differs) |
 | `GET` | `/api/tasks/:id` | Read task plus lessons; Agent | Task id; [`get_task`](../src/mcp.js) |
 | `PATCH` | `/api/tasks/:id` | Update task under ownership rules; Agent | `version`, changed task fields such as `title`, `status`, `assignee`, `blockedReason`; [`update_task`](../src/mcp.js) |
-| `DELETE` | `/api/tasks/:id` | Delete task under Store rules; Agent | Query `version`; [`delete_task`](../src/mcp.js) |
+| `DELETE` | `/api/tasks/:id` | Delete task: its holder, its creator while unclaimed, or Authority; Agent | Query `version`; [`delete_task`](../src/mcp.js) |
 | `POST` | `/api/tasks/:id/claim` | Claim task plus lessons; Agent | Empty object; [`claim_task`](../src/mcp.js) |
 | `GET` | `/api/guard` | Read guard findings; Agent | Query `limit` (default 50); no MCP equivalent |
 | `POST` | `/api/notes/:id/release` | Release quarantined note; Human HTTP and Store human | Empty object; no MCP equivalent |
@@ -97,7 +97,7 @@ HTTP schemas; existing Store validation remains authoritative.
 | `POST` | `/api/notes` | Save shared note through guard; Agent | `title`, `body`, optional `tags`, `scope`; [`add_note`](../src/mcp.js) |
 | `GET` | `/api/claims` | Read active file claims; Agent | None; [`file_claims`](../src/mcp.js) |
 | `GET` | `/api/agents` | List agents and presence; Agent | None; [`list_agents`](../src/mcp.js) |
-| `POST` | `/api/agents` | Register actor metadata; Agent | `kind`, `vendor`, `model`, `skills`, `description`; [`register_agent`](../src/mcp.js) |
+| `POST` | `/api/agents` | Register actor metadata; Agent (kind `human`, and `agent` to describe someone else: Human) | `kind`, `vendor`, `model`, `skills`, `description`, `agent`; [`register_agent`](../src/mcp.js) |
 | `POST` | `/api/heartbeat` | Renew actor's claims/presence; Agent | Optional `status`; [`heartbeat`](../src/mcp.js) |
 | `GET` | `/api/stats` | Read board totals; Agent | None; [`board_summary`](../src/mcp.js) |
 | `GET` | `/api/events` | Read changes since cursor; Agent | Query `since` (default 0), `limit` (default 100); [`events`](../src/mcp.js) |
@@ -105,6 +105,7 @@ HTTP schemas; existing Store validation remains authoritative.
 | `GET` | `/api/activity` | Read recent activity; Agent | Query `limit` (default 50); [`recent_activity`](../src/mcp.js) |
 | `GET` | `/api/workboard` | Inspect linked folder and instructions; Agent | None; no MCP equivalent |
 | `POST` | `/api/workboard` | Link/create folder and start sync; Agent | Absolute `dir`; no MCP equivalent |
+| `PATCH` | `/api/workboard` | Let `you:` Inbox lines act as the human (default off); Human | Boolean `inboxHuman`; no MCP equivalent |
 | `DELETE` | `/api/workboard` | Stop sync and unlink folder; Agent | Empty body; no MCP equivalent |
 | `GET` | `/api/stream` | Subscribe to workspace changes; Agent | SSE, `change` events and keepalive comments; no MCP equivalent |
 | `GET` | `/api/search` | Search tasks and notes by words, ranked, with snippets; Agent | Query `q` (required), `status`, `limit` (default 10, max 50), `notes=false`; [`search_tasks`](../src/mcp.js) |

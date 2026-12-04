@@ -288,6 +288,9 @@ test('doctor: a healthy board, and every problem comes with a fix line', () => {
   const raw = JSON.parse(fs.readFileSync(s.file, 'utf8'));
   raw.tasks.push({ id: 'task_ghost0000001', title: 'Ghost held', status: 'blocked', assignee: 'nobody', dependsOn: ['task_gone'], parent: 'task_gone2', createdBy: 'you', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), version: 1,
     worktree: { path: path.join(s.dataDir, 'no-such-worktree'), branch: 'x', base: 'main' } });
+  // The board was written 11 minutes before the check: a claim that runs out after a long
+  // silence (a computer that slept) gets one more lease instead, see reap() in store.js.
+  raw.clock = clock + 20 * 60000;
   fs.writeFileSync(s.file, JSON.stringify(raw));
   clock += 31 * 60000;
 
