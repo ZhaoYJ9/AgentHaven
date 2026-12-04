@@ -116,6 +116,15 @@ test('mcp: strict input accepts every argument of every tool, and still refuses 
     called.add(name);
     assert.match(dev(name, { ...args, requestId: `r-${name}` }), /no repository set/, name);
   }
+  // The other write tools take it too: whatever they answer here, it is not "unknown argument".
+  for (const [name, args] of [['heartbeat', { status: 'busy' }], ['register_agent', { skills: ['parsing'] }], ['check_scope', { id: first.id }],
+    ['create_worktree', { id: first.id }], ['run_checks', { id: first.id }], ['submit_dream', { summary: 'quiet day', proposals: [] }],
+    ['take_lead', {}], ['set_goal', { text: 'ship the parser' }], ['resolve_escalation', { id: first.id, note: 'go on' }],
+    ['import_board', { text: '{}', dryRun: true }]]) {
+    called.add(name);
+    const res = dev(name, { ...args, requestId: `r-${name}` });
+    if (typeof res === 'string') assert.doesNotMatch(res, /unknown argument/, name);
+  }
   assert.deepEqual([...called].sort(), [...WRITES].sort(), 'every write tool was called with a requestId');
 
   // The read tools of the other branches, with every argument they declare.

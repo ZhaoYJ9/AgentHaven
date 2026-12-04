@@ -126,7 +126,9 @@ function verify(secret, header, body, { toleranceSec = 300, now = Date.now() } =
 
 // One POST. Resolves to { ok, status } or { ok: false, error }; never rejects, never follows a redirect.
 function post(hook, body, { timeoutMs = LIMITS.timeoutMs } = {}) {
-  return new Promise((resolve) => {
+  return new Promise((done) => {
+    let timer = null;
+    const resolve = (value) => { clearTimeout(timer); done(value); };
     const problem = urlProblem(hook.url, hook.allowRemote === true); // checked again at send time: settings can be edited by hand
     if (problem) return resolve({ ok: false, error: problem, final: true });
     const u = new URL(hook.url);
@@ -140,6 +142,12 @@ function post(hook, body, { timeoutMs = LIMITS.timeoutMs } = {}) {
     });
     req.on('timeout', () => req.destroy(new Error(`no answer within ${timeoutMs} ms`)));
     req.on('error', (err) => resolve({ ok: false, error: err.message }));
+    // `timeout` above only fires while the socket is silent: a receiver that keeps sending a
+    // byte now and then would hold the delivery forever. This is the limit for the whole answer.
+    timer = setTimeout(() => {
+      resolve({ ok: false, error: `no answer within ${timeoutMs} ms` });
+      req.destroy();
+    }, timeoutMs);
     req.end(body);
     return undefined;
   });

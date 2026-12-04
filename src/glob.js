@@ -78,6 +78,17 @@ function suffixOf(glob) {
   return at < 0 ? glob : glob.slice(at + 1);
 }
 
+// A cheap test that must pass before `match` can: every match starts with the
+// text before the first wildcard and ends with the text after the last one
+// (one slash less when a `**/` may stand for no folder at all).
+function couldMatch(glob, file) {
+  const at = glob.search(/[*?]/);
+  if (at < 0) return glob === file;
+  let tail = suffixOf(glob);
+  if (tail.startsWith('/') && glob.endsWith(`**${tail}`)) tail = tail.slice(1);
+  return file.startsWith(glob.slice(0, at)) && file.endsWith(tail);
+}
+
 const within = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 
 // Can a file or folder `p` and the glob `g` name the same file? Exact for
@@ -85,7 +96,7 @@ const within = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/
 // by trying a few files the glob would accept there; a name without a dot is
 // treated as a possible folder. Errs on the side of "yes".
 function pathMeetsGlob(p, g) {
-  if (match(g, p)) return true;
+  if (couldMatch(g, p) && match(g, p)) return true;
   const prefix = prefixOf(g);
   if (prefix && (prefix === p || prefix.startsWith(`${p}/`))) return true;
   if (p.slice(p.lastIndexOf('/') + 1).includes('.')) return false;
@@ -93,7 +104,7 @@ function pathMeetsGlob(p, g) {
   const tokens = compile(g);
   const suffix = suffixOf(g);
   const tail = suffix.startsWith('/') ? suffix : `/x${suffix}`;
-  return ['', '/x', '/x/x'].some((mid) => match(tokens, `${p}${mid}${tail}`));
+  return ['', '/x', '/x/x'].some((mid) => couldMatch(g, `${p}${mid}${tail}`) && match(tokens, `${p}${mid}${tail}`));
 }
 
 // Two globs can only name the same file when their folders overlap and one
@@ -117,4 +128,4 @@ function meets(a, b) {
   return within(a, b);
 }
 
-module.exports = { compile, match, isGlob, prefixOf, suffixOf, meets };
+module.exports = { compile, match, couldMatch, isGlob, prefixOf, suffixOf, meets };

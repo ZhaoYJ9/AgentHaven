@@ -10,6 +10,7 @@
 // Every answer is capped; nothing here sends a description unless it is asked for.
 const { Store, ValidationError, ConflictError, NotFoundError, STATUSES, ACTIVE, overlaps, normFile, isReservedKey, assertPlainPath } = require('./store');
 const guard = require('./guard');
+const reservations = require('./reservations');
 
 const PAGE = { limit: 50, max: 200 };
 const SEARCH = { limit: 10, max: 50, terms: 8, snippet: 160 };
@@ -47,6 +48,11 @@ function whyNotReady(data, task, actor, skills) {
     held += 1;
     if (held <= 5) why.push({ reason: 'file', text: `${file} is held by ${other.assignee} in ${other.id} (${other.status})`, file, heldBy: other.assignee, task: other.id });
   }
+  // A reservation refuses the claim just like a held task (reservations.js).
+  for (const { file, reservation: r } of reservations.blocking(data, actor, task.files)) {
+    held += 1;
+    if (held <= 5) why.push({ reason: 'file', text: `${file} is reserved by ${r.agent} until ${r.expiresAt} (reservation ${r.id})`, file, heldBy: r.agent, reservation: r.id });
+  }
   return why;
 }
 
@@ -80,16 +86,19 @@ function limitOf(limit, { fallback, max }) {
   return Math.min(n, max);
 }
 
-// A cursor names the last row of the page before it: its position and its id. The
-// id wins while that task still matches, so new tasks do not shift the pages.
-const encodeCursor = (offset, id) => Buffer.from(`${offset}:${id}`).toString('base64url');
+// A cursor names the last row of the page before it: its position, its id and its
+// place in the queue order (priority, creation time). The id wins while that task
+// still matches, so new tasks do not shift the pages; when it is gone (claimed,
+// deleted, changed) the next page starts at the first row that sorts after it.
+const encodeCursor = (offset, t) => Buffer.from(`${offset}:${t.id}:${t.priority}:${Date.parse(t.createdAt) || 0}`).toString('base64url');
 function decodeCursor(cursor) {
   if (typeof cursor !== 'string' || cursor.length > 200) throw new ValidationError('cursor is not valid; start again without one');
   const text = Buffer.from(cursor, 'base64url').toString('utf8');
-  const cut = text.indexOf(':');
-  const offset = Number(text.slice(0, cut));
-  if (cut < 1 || !Number.isInteger(offset) || offset < 0) throw new ValidationError('cursor is not valid; start again without one');
-  return { offset, id: text.slice(cut + 1) };
+  const [first, id, priority, created] = text.split(':');
+  const offset = Number(first);
+  if (!first || !id || !Number.isInteger(offset) || offset < 0) throw new ValidationError('cursor is not valid; start again without one');
+  const key = priority !== undefined && created !== undefined && /^\d+$/.test(priority) && /^\d+$/.test(created) ? { priority: Number(priority), created: Number(created) } : null;
+  return { offset, id, key };
 }
 
 function boolOf(value, field) {
@@ -121,8 +130,24 @@ function pageTasks(store, { status, assignee, ready, limit, cursor, fields, acto
   if (cursor !== undefined && cursor !== null && cursor !== '') {
     const c = decodeCursor(cursor);
     const at = rows.findIndex((t) => t.id === c.id);
-    // The row is gone (deleted, claimed, no longer matching): continue where it stood. Showing a row twice is better than skipping one.
-    start = at >= 0 ? at + 1 : Math.min(Math.max(0, c.offset - 1), rows.length);
+    if (at >= 0) start = at + 1;
+    else {
+      // The row is gone (deleted, claimed, no longer matching): continue after the place
+      // it had in the order. Rows before it on the page may be gone too (an agent claims
+      // the page it just read), so the old position is only the last resort. Showing a
+      // row twice is better than skipping one.
+      const live = data.tasks.find((t) => t.id === c.id);
+      const key = live ? { priority: live.priority, created: Date.parse(live.createdAt) || 0 } : c.key;
+      let next = -1;
+      if (want !== undefined && key) {
+        next = rows.findIndex((t) => t.priority > key.priority || (t.priority === key.priority && (Date.parse(t.createdAt) || 0) >= key.created));
+      } else if (want === undefined && live) {
+        const order = new Map(data.tasks.map((t, i) => [t, i]));
+        const where = order.get(live);
+        next = rows.findIndex((t) => order.get(t) > where);
+      } else next = Math.min(Math.max(0, c.offset - 1), rows.length);
+      start = next < 0 ? rows.length : next;
+    }
   }
   const page = rows.slice(start, start + take);
   const end = start + page.length;
@@ -137,7 +162,7 @@ function pageTasks(store, { status, assignee, ready, limit, cursor, fields, acto
     for (const f of picked) if (full[f] !== undefined) row[f] = full[f];
     return row;
   });
-  return { tasks, total: rows.length, limit: take, nextCursor: end < rows.length && page.length ? encodeCursor(end, page[page.length - 1].id) : null, readyFor: actor };
+  return { tasks, total: rows.length, limit: take, nextCursor: end < rows.length && page.length ? encodeCursor(end, page[page.length - 1]) : null, readyFor: actor };
 }
 
 // ---- search --------------------------------------------------------------------
@@ -152,8 +177,12 @@ function countOf(text, term) {
 
 function snippetOf(text, terms) {
   const lower = text.toLowerCase();
+  // Lowercasing can change the length of a text (Turkish İ becomes two characters), so an
+  // index in `lower` is only an index in `text` when the lengths agree.
+  const find = lower.length === text.length ? (term) => lower.indexOf(term)
+    : (term) => { const m = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu').exec(text); return m ? m.index : -1; };
   let at = -1;
-  for (const term of terms) { const i = lower.indexOf(term); if (i >= 0 && (at < 0 || i < at)) at = i; }
+  for (const term of terms) { const i = find(term); if (i >= 0 && (at < 0 || i < at)) at = i; }
   if (at < 0) return clip(text.replace(/\s+/g, ' '), SEARCH.snippet);
   const from = Math.max(0, at - 50);
   const piece = text.slice(from, from + SEARCH.snippet).replace(/\s+/g, ' ').trim();
@@ -188,11 +217,14 @@ function searchTasks(store, { query, limit, status, notes = true } = {}) {
   const take = limitOf(limit, { fallback: SEARCH.limit, max: SEARCH.max });
   const terms = termsOf(query);
   if (!terms.length) throw new ValidationError('query needs a word of at least 2 letters or digits');
+  // Every id starts with "task_": the id is searched only for a term that looks like one
+  // ("task_3f9a", or 4+ hex digits with a digit in them), so the word "task" does not match every task.
+  const idTerms = terms.some((t) => /^task_[0-9a-f]+$/.test(t) || (/^[0-9a-f]{4,}$/.test(t) && /\d/.test(t)));
   const data = store.fresh();
   const hits = [];
   for (const t of data.tasks) {
     if (status && t.status !== status) continue;
-    const parts = [['title', 5, t.title], ['id', 5, t.id], ['description', 2, t.description], ['blockedReason', 1, t.blockedReason],
+    const parts = [['title', 5, t.title], ['id', 5, idTerms ? t.id : null], ['description', 2, t.description], ['blockedReason', 1, t.blockedReason],
       ...t.criteria.map((c) => ['criterion', 1, c.text]),
       ...t.comments.map((c) => ['comment', 1, c.body]),
       ...t.handoffs.flatMap((h) => [['handoff', 1, h.summary], ['handoff', 1, h.nextSteps]]),

@@ -444,6 +444,38 @@ function checkLinks(tasks, ctx, archivedIds = new Set()) {
 // `merge` adds the tasks, notes and templates the board does not have yet (by id or
 // name) and changes nothing that exists. `replace` puts the file's tasks and notes
 // in place of the board's (a person only; the old file is kept as a backup).
+// A task from a file imported by an agent, with every name of a person on this
+// board replaced by "import", and approvals by people dropped.
+function disown(data, t) {
+  let renamed = 0;
+  const as = (n) => { if (n && Store.isHumanName(data, n)) { renamed += 1; return 'import'; } return n; };
+  const task = { ...t,
+    assignee: t.assignee && Store.isHumanName(data, t.assignee) ? (renamed += 1, null) : t.assignee,
+    createdBy: as(t.createdBy),
+    reviewer: t.reviewer && Store.isHumanName(data, t.reviewer) ? (renamed += 1, null) : t.reviewer,
+    approvals: (t.approvals || []).filter((a) => !Store.isHumanName(data, a) || (renamed += 1, false)),
+    criteria: (t.criteria || []).map((c) => (c.by ? { ...c, by: as(c.by) } : c)),
+    comments: (t.comments || []).map((c) => ({ ...c, actor: as(c.actor) })),
+    handoffs: (t.handoffs || []).map((h) => ({ ...h, from: as(h.from), to: as(h.to) })),
+    questions: (t.questions || []).map((q) => ({ ...q, from: as(q.from), to: as(q.to), ...(q.answeredBy ? { answeredBy: as(q.answeredBy) } : {}) })) };
+  if (t.links) task.links = t.links.map((l) => ({ ...l, by: as(l.by) }));
+  if (t.lastActor) task.lastActor = as(t.lastActor);
+  if (t.archivedBy) task.archivedBy = as(t.archivedBy);
+  if (t.reviewedBy) {
+    const kept = t.reviewedBy.split(',').map((n) => n.trim()).filter((n) => n && (!Store.isHumanName(data, n) || (renamed += 1, false)));
+    if (kept.length) task.reviewedBy = kept.join(', '); else delete task.reviewedBy;
+  }
+  if (!task.assignee && ACTIVE.includes(task.status)) Object.assign(task, { status: 'todo', leaseUntil: null, blockedReason: null });
+  return { task, renamed };
+}
+
+// The Definition of Done in front of a task's own criteria, marked `dod` (as policy.js does on create).
+function withDod(t, dod) {
+  const own = t.criteria.filter((c) => !dod.includes(c.text));
+  const have = new Map(t.criteria.filter((c) => dod.includes(c.text)).map((c) => [c.text, c]));
+  return { ...t, criteria: [...dod.map((text) => ({ ...(have.get(text) || { id: newId('c'), text, done: false }), dod: true })), ...own].slice(0, MAX.criteria) };
+}
+
 function importBoard(store, { text, mode = 'merge', dryRun = false, actor = 'you' } = {}) {
   if (!MODES.includes(mode)) throw new ValidationError(`mode must be ${MODES.join(' or ')}`);
   if (typeof actor !== 'string' || !actor.trim()) throw new ValidationError('actor is required');
@@ -463,6 +495,8 @@ function importBoard(store, { text, mode = 'merge', dryRun = false, actor = 'you
     const swapArchive = mode === 'replace' && hasArchive;
     const archiveIds = new Set(swapArchive ? [] : inArchive);
     let nextTasks; let nextNotes;
+    let archivedIn = archived;
+    let goalIn = settings.goal;
     if (mode === 'replace') {
       nextTasks = tasks;
       nextNotes = notes;
@@ -484,9 +518,30 @@ function importBoard(store, { text, mode = 'merge', dryRun = false, actor = 'you
       nextNotes = [...data.notes, ...freshNotes];
       Object.assign(result.notes, { added: freshNotes.length, skipped: notes.length - freshNotes.length });
     }
+    if (mode === 'merge') {
+      const isNew = (i) => i >= data.tasks.length;
+      // An agent (the lead) cannot bring in records signed by a person: an answer, comment or
+      // approval "by you" would read as a person's decision. Those names become "import".
+      let renamed = 0;
+      if (!human) {
+        const fix = (t) => { const r = disown(data, t); renamed += r.renamed; return r.task; };
+        nextTasks = nextTasks.map((t, i) => (isNew(i) ? fix(t) : t));
+        nextNotes = nextNotes.map((n, i) => {
+          if (i < data.notes.length || !Store.isHumanName(data, n.author)) return n;
+          renamed += 1;
+          return { ...n, author: 'import' };
+        });
+        archivedIn = archived.map(fix);
+        if (goalIn && Store.isHumanName(data, goalIn.by)) { goalIn = { ...goalIn, by: 'import' }; renamed += 1; }
+        if (renamed) warnings.push(`${renamed} name(s) of people in the file were recorded as "import": only a person imports records signed by a person`);
+      }
+      // New open work gets this board's Definition of Done, as if it was created here.
+      const dod = Array.isArray(data.settings.dod) ? data.settings.dod : [];
+      if (dod.length) nextTasks = nextTasks.map((t, i) => (isNew(i) && t.status !== 'done' ? withDod(t, dod) : t));
+    }
     // Archived tasks of the file go to the archive, unless the board or its archive has them.
     const onBoard = new Set(nextTasks.map((t) => t.id));
-    const nextArchived = archived.filter((t) => !onBoard.has(t.id) && !archiveIds.has(t.id));
+    const nextArchived = archivedIn.filter((t) => !onBoard.has(t.id) && !archiveIds.has(t.id));
     Object.assign(result.archived, { added: nextArchived.length, skipped: archived.length - nextArchived.length, replaced: swapArchive ? inArchive.length : 0 });
     for (const t of nextArchived) archiveIds.add(t.id);
     // Problems of the file itself plus those of this board with the file on it.
@@ -507,7 +562,7 @@ function importBoard(store, { text, mode = 'merge', dryRun = false, actor = 'you
       throw new ValidationError(`the import was refused, nothing changed. ${local.problems.join('; ')}${local.more ? `; and ${local.more} more problem(s)` : ''}`);
     }
     const nextSettings = {};
-    if (settings.goal && (mode === 'replace' || !data.settings.goal)) { nextSettings.goal = settings.goal; result.goal = true; }
+    if (goalIn && (mode === 'replace' || !data.settings.goal)) { nextSettings.goal = goalIn; result.goal = true; }
     // Templates and the Definition of Done are a person's settings: the lead imports tasks and notes, not those.
     if (!human && (settings.templates || settings.dod)) warnings.push('the templates and the Definition of Done in the file were skipped: a person sets them (agenthaven import as yourself, or agenthaven templates / agenthaven dod)');
     if (human && settings.dod && (mode === 'replace' || !(Array.isArray(data.settings.dod) && data.settings.dod.length))) { nextSettings.dod = settings.dod; result.dod = settings.dod.length; }

@@ -13,7 +13,9 @@ const { Store, ConflictError, ValidationError, NotFoundError, ACTIVE, relFile, f
 const glob = require('./glob');
 const guard = require('./guard');
 
-const LIMITS = { entries: 50, total: 200, globLength: 200, ttlMin: 1, ttlMax: 480, ttlDefault: 30 };
+// `perAgent` and `names` keep the work of one check small: every claim, edit hook and
+// commit reads each file against every name on the board, inside the workspace lock.
+const LIMITS = { entries: 50, total: 200, perAgent: 20, names: 1000, globLength: 200, ttlMin: 1, ttlMax: 480, ttlDefault: 30 };
 const newId = () => `res_${crypto.randomBytes(6).toString('hex')}`;
 const iso = (ms) => new Date(ms).toISOString();
 const CLOCK_SLACK_MS = 60000; // as in store.js: two processes on one computer never disagree about the time by this much
@@ -102,6 +104,22 @@ function assertFree(data, actor, files) {
   }
 }
 
+// The standing reservations of other agents on these files, for read models such
+// as the ready queue: one { file, reservation, hit } per reservation that blocks.
+function blocking(data, actor, files) {
+  const t0 = Store.clock(data);
+  const out = [];
+  for (const r of data.reservations || []) {
+    if (r.agent === actor || Date.parse(r.expiresAt) <= t0) continue;
+    if (ended({ now: () => t0 }, data, r)) continue;
+    for (const f of files) {
+      const hit = hitIn(r, f);
+      if (hit) { out.push({ file: f, reservation: r, hit }); break; }
+    }
+  }
+  return out;
+}
+
 function reserve(store, { actor, paths, globs, ttlMinutes, task } = {}) {
   if (typeof actor !== 'string' || !actor.trim()) throw new ValidationError('actor is required');
   const entries = entriesOf({ paths, globs }, reading(store, actor));
@@ -143,6 +161,8 @@ function reserve(store, { actor, paths, globs, ttlMinutes, task } = {}) {
     if (r) r.expiresAt = expiresAt;
     else {
       if (list.length >= LIMITS.total) throw new ConflictError(`this board already has ${LIMITS.total} reservations; release some first`);
+      if (!authority && list.filter((x) => x.agent === actor).length >= LIMITS.perAgent) throw new ConflictError(`you already hold ${LIMITS.perAgent} reservations; release some first, or reserve a folder or glob that covers them`);
+      if (list.reduce((sum, x) => sum + namesOf(x).length, 0) + all.length > LIMITS.names) throw new ConflictError(`this board already has ${LIMITS.names} reserved paths and globs; release some first`);
       r = { id: newId(), agent: actor, paths: entries.paths, globs: entries.globs, task: task || null, createdAt: iso(store.now()), expiresAt };
       list.push(r);
     }
@@ -208,4 +228,4 @@ function install(StoreClass) {
   };
 }
 
-module.exports = { reserve, release, list, holderOf, sweep, due, install, LIMITS, ended };
+module.exports = { reserve, release, list, holderOf, blocking, sweep, due, install, LIMITS, ended };

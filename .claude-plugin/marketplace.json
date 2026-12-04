@@ -7,7 +7,7 @@
       "name": "agenthaven",
       "source": "./",
       "description": "One local work board for all your AI agents: file claims that Claude Code respects, leases, review gates, verified checks and handoffs.",
-      "version": "0.10.1",
+      "version": "0.10.2",
       "category": "productivity",
       "homepage": "https://laaielichter.github.io/AgentHaven/"
     }

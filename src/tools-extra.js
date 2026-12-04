@@ -54,10 +54,13 @@ const EXTRA = [
     run: (s, a) => landing.forecast(s, { limit: a.limit }) },
 ];
 
-// Tools that write: each takes an optional requestId.
+// Tools that write: each takes an optional requestId. Only `inbox` and `brief`, which
+// read and move the agent's own cursor, do not (a test keeps this list complete).
 const WRITES = ['create_task', 'claim_task', 'next_task', 'update_task', 'report_progress', 'check_criterion', 'comment_task', 'send_message', 'add_note',
   'ask_question', 'answer_question', 'handoff_task', 'submit_for_review', 'review_task', 'split_task', 'delete_task',
-  'reserve_files', 'release_files', 'archive_task', 'restore_task', 'link_tasks', 'land_task', 'run_landing'];
+  'reserve_files', 'release_files', 'archive_task', 'restore_task', 'link_tasks', 'land_task', 'run_landing',
+  'take_lead', 'set_goal', 'resolve_escalation', 'create_worktree', 'check_scope', 'run_checks', 'heartbeat', 'register_agent', 'submit_dream', 'import_board'];
+const CURSOR_READS = ['inbox', 'brief'];
 
 function register({ TOOLS, PROFILES, READ_ONLY, IDEMPOTENT }) {
   if (TOOLS.some((t) => t.name === 'reserve_files')) return;
@@ -87,4 +90,4 @@ function register({ TOOLS, PROFILES, READ_ONLY, IDEMPOTENT }) {
   PROFILES.all = TOOLS.map((t) => t.name);
 }
 
-module.exports = { register, EXTRA, WRITES };
+module.exports = { register, EXTRA, WRITES, CURSOR_READS };

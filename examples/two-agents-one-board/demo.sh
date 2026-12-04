@@ -52,6 +52,8 @@ checkpoint() {
 
 printf 'Isolated demo: %s\n' "$demo_root"
 cli link "$project"
+# "you:" lines act as the human only after the person at the keyboard allows it.
+cli inbox-human on
 printf '\n1. Set a goal, add overlapping tasks and try two claims.\n'
 post 'you: goal Demonstrate a safe handover | done when: both demo tasks are done' \
   'you: new P1 Add retry [files: src/fetch.js]' \
@@ -65,6 +67,8 @@ const path = require('node:path');
 const board = JSON.parse(fs.readFileSync(path.join(process.env.AGENTHAVEN_HOME, 'default.json'), 'utf8'));
 const retry = board.tasks.find((task) => task.title === 'Add retry');
 const logging = board.tasks.find((task) => task.title === 'Add logging');
+assert.equal(board.settings.goal?.text, 'Demonstrate a safe handover');
+assert.ok(board.settings.workboardResults.every((result) => result.ok || result.line === 'codex: next'), 'only the overlapping claim is refused');
 assert.equal(retry.status, 'doing');
 assert.equal(retry.assignee, 'claude');
 assert.equal(logging.status, 'todo');
