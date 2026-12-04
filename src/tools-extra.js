@@ -57,7 +57,7 @@ const EXTRA = [
 // Tools that write: each takes an optional requestId.
 const WRITES = ['create_task', 'claim_task', 'next_task', 'update_task', 'report_progress', 'check_criterion', 'comment_task', 'send_message', 'add_note',
   'ask_question', 'answer_question', 'handoff_task', 'submit_for_review', 'review_task', 'split_task', 'delete_task',
-  'reserve_files', 'release_files', 'archive_task', 'restore_task', 'link_tasks'];
+  'reserve_files', 'release_files', 'archive_task', 'restore_task', 'link_tasks', 'land_task', 'run_landing'];
 
 function register({ TOOLS, PROFILES, READ_ONLY, IDEMPOTENT }) {
   if (TOOLS.some((t) => t.name === 'reserve_files')) return;

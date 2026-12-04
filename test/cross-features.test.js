@@ -65,7 +65,7 @@ test('mcp: strict input accepts every argument of every tool, and still refuses 
   const rev = session(s, 'rev');
   const ok = (res, what) => { assert.ok(typeof res !== 'string', `${what}: ${res}`); return res; };
 
-  // Every write tool takes requestId; the flow below calls all 21 through the MCP layer.
+  // Every write tool takes requestId; the flow below calls all 23 through the MCP layer.
   const called = new Set();
   let n = 0;
   const write = (who, name, args) => { called.add(name); n += 1; return ok(who(name, { ...args, requestId: `r-${name}-${n}` }), name); };
@@ -111,6 +111,11 @@ test('mcp: strict input accepts every argument of every tool, and still refuses 
   write(dev, 'handoff_task', { id: next.task.id, summary: 'not mine after all' });
   const doomed = write(dev, 'create_task', { title: 'Doomed' });
   write(dev, 'delete_task', { id: doomed.id, version: 1 });
+  // The landing tools take it too; with no repository set they say so, not "unknown argument".
+  for (const [name, args] of [['land_task', { id: first.id }], ['run_landing', {}]]) {
+    called.add(name);
+    assert.match(dev(name, { ...args, requestId: `r-${name}` }), /no repository set/, name);
+  }
   assert.deepEqual([...called].sort(), [...WRITES].sort(), 'every write tool was called with a requestId');
 
   // The read tools of the other branches, with every argument they declare.
@@ -157,6 +162,9 @@ test('mcp: tool profiles stay consistent (core is small, every tool is in a prof
   // The numbers the README and the site name.
   assert.equal(PROFILES.core.length, 20);
   assert.equal(PROFILES.all.length, 57);
+  const doc = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+  assert.match(doc('README.md'), new RegExp(`text of all ${PROFILES.all.length} \\(`));
+  assert.match(doc('docs/index.html'), new RegExp(`from the ${PROFILES.all.length} there are`));
   // The newer features stay out of core, except the brief (it replaces polling).
   for (const tool of EXTRA) assert.equal(PROFILES.core.includes(tool.name), false, tool.name);
   const listed = createHandler({ store: new Store({ dataDir: tmp() }), agent: 'x' })({ jsonrpc: '2.0', id: 1, method: 'tools/list' }).result.tools;

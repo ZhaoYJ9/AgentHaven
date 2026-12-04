@@ -25,6 +25,7 @@
 const { spawnSync, spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { Store, ConflictError, ValidationError, NotFoundError, ACTIVE } = require('./store');
 const checksx = require('./checks');
@@ -33,8 +34,9 @@ const symbols = require('./symbols');
 const MODES = ['branch', 'fast-forward'];
 const BOT = 'landing-queue'; // the name the queue writes tasks and comments under
 const DEFAULTS = { mode: 'branch', branch: 'agenthaven/landed', batch: 8, auto: false };
-const LIMITS = { batch: 20, history: 100, runs: 20, forecast: 20, files: 10, regions: 5, excerpt: 12, tail: 2000, diffBytes: 16 * 1024 * 1024, fileBytes: 512 * 1024, names: 20, page: 100, outlines: 60 };
+const LIMITS = { batch: 20, history: 100, runs: 20, forecast: 20, files: 10, regions: 5, excerpt: 12, tail: 2000, diffBytes: 16 * 1024 * 1024, fileBytes: 512 * 1024, names: 20, page: 100, outlines: 60, untracked: 200, untrackedBytes: 4 * 1024 * 1024 };
 const LOCK_STALE_MS = 6 * 3600 * 1000;
+const RETRY_MS = 10 * 60 * 1000; // a run stopped for a reason outside the branches is tried again after this
 const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 const newId = (prefix) => `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
 const now = () => new Date().toISOString();
@@ -52,10 +54,10 @@ function repoOf(store) {
 const rootOf = (repo) => path.join(path.dirname(repo.path), `${path.basename(repo.path)}-agenthaven`, '.landing');
 
 // Every git call: no hooks, no signing prompt, a fixed committer for the merge commits, plain paths.
-function run(repo, cwd, args, { timeout = 120000 } = {}) {
+function run(repo, cwd, args, { timeout = 120000, env = {} } = {}) {
   const fixed = ['-c', `core.hooksPath=${path.join(rootOf(repo), 'no-hooks')}`, '-c', 'commit.gpgsign=false', '-c', 'user.name=AgentHaven', '-c', 'user.email=agenthaven@localhost',
     '-c', 'core.quotePath=false', '-c', 'merge.conflictStyle=merge', '-c', 'rerere.enabled=false', '-c', 'advice.detachedHead=false'];
-  const r = spawnSync('git', [...fixed, ...args], { cwd, encoding: 'utf8', timeout, windowsHide: true, maxBuffer: LIMITS.diffBytes, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no' } });
+  const r = spawnSync('git', [...fixed, ...args], { cwd, encoding: 'utf8', timeout, windowsHide: true, maxBuffer: LIMITS.diffBytes, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no', ...env } });
   return { code: r.status === null ? -1 : r.status, out: r.stdout || '', err: r.stderr || (r.error ? r.error.message : '') };
 }
 function must(repo, cwd, args, opts) {
@@ -78,17 +80,57 @@ function checkoutOf(repo, branch) {
   return null;
 }
 
+// Paths in a person's folder that a fast-forward would write over although git
+// does not track them there. Git refuses on its own for untracked files, but
+// it replaces ignored ones (.env, local settings) without a word, so the
+// incoming tree is compared with the folder first.
+function inTheWay(repo, dir, old, sha) {
+  const listed = old ? run(repo, dir, ['diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', old, sha]) : run(repo, dir, ['ls-tree', '-r', '--name-only', '-z', sha]);
+  const index = run(repo, dir, ['ls-files', '-z']);
+  if (listed.code !== 0 || index.code !== 0) return [`(git could not list the files: ${firstLine(listed.err || index.err)})`];
+  const tracked = new Set(nul(index.out));
+  const budget = { left: 5000 };
+  // Something on disk at `rel` that git does not track (for a folder: anything in it).
+  const untracked = (rel) => {
+    let st;
+    try { st = fs.lstatSync(path.join(dir, rel)); } catch { return false; }
+    if (!st.isDirectory()) return !tracked.has(rel);
+    let names;
+    try { names = fs.readdirSync(path.join(dir, rel)); } catch { return true; }
+    return names.some((name) => (budget.left -= 1) < 0 || untracked(`${rel}/${name}`));
+  };
+  const hits = [];
+  for (const file of nul(listed.out)) {
+    const parts = file.split('/');
+    for (let i = 1; i < parts.length; i++) {
+      const up = parts.slice(0, i).join('/');
+      let st = null;
+      try { st = fs.lstatSync(path.join(dir, up)); } catch { break; }
+      if (!st.isDirectory()) { if (!tracked.has(up)) hits.push(up); break; }
+    }
+    if (untracked(file)) hits.push(file);
+    if (hits.length >= LIMITS.files || budget.left < 0) break;
+  }
+  return [...new Set(hits)];
+}
+
 // Moves a branch forward to a commit, and only forward. A branch nobody has
 // checked out moves with a compare-and-swap on the ref. One that is checked
 // out is fast-forwarded in its folder by git itself, which refuses (and
-// changes nothing) when local edits would be overwritten.
+// changes nothing) when local edits would be overwritten; before that,
+// AgentHaven refuses when the landed work would replace a file git does not
+// track there, ignored ones included.
 function moveBranch(repo, branch, sha) {
   const old = revParse(repo, `refs/heads/${branch}`);
   if (old === sha) return { branch, moved: false, sha, reason: 'already there' };
   if (old && !isAncestor(repo, old, sha)) return { branch, moved: false, sha: old, reason: `${branch} has commits the landed work does not contain` };
   const dir = checkoutOf(repo, branch);
   if (dir) {
-    const r = run(repo, dir, ['merge', '--ff-only', sha]);
+    const blocked = inTheWay(repo, dir, old, sha);
+    if (blocked.length) {
+      return { branch, moved: false, sha: old, blocked, reason: `${branch} is checked out in ${dir} and could not be fast-forwarded there: the landed work would replace ${blocked.slice(0, 5).join(', ')}, which git does not track in that folder (untracked or ignored). Move it out of the way, then run the queue again` };
+    }
+    const r = run(repo, dir, ['merge', '--ff-only', '--no-overwrite-ignore', sha]);
     if (r.code !== 0) return { branch, moved: false, sha: old, reason: `${branch} is checked out in ${dir} and could not be fast-forwarded there: ${firstLine(r.err || r.out)}` };
     return { branch, moved: true, sha, from: old, checkout: dir };
   }
@@ -150,11 +192,13 @@ const stateOf = (data) => {
 };
 const peek = (data) => ({ queue: data.landing?.queue || [], history: data.landing?.history || [], runs: data.landing?.runs || [] });
 
-// The commit the board vouches for: the one submitted for review, else the last one the checks passed on.
+// The commit the board vouches for: the one a reviewer approved; else the
+// newest one the checks passed on (a submission that was sent back, or done
+// without review, vouches for nothing newer); else the last one submitted.
 function verifiedSha(task) {
-  if (task.submittedSha) return task.submittedSha;
+  if (task.submittedSha && task.approvals?.length) return task.submittedSha;
   const passed = (task.receipts || []).filter((r) => r.status === 'passed' && !r.dirty).pop();
-  return passed ? passed.sha : null;
+  return passed ? passed.sha : task.submittedSha || null;
 }
 
 function enqueue(store, id, { actor, branch } = {}) {
@@ -226,46 +270,84 @@ function sweep(store, data) {
 
 // ---- one run of the train ---------------------------------------------------------
 
+// Who holds the run lock: `live` (its process runs and the lock is fresh),
+// `starting` (the folder was just made, the owner file is not written yet),
+// `stale` (left behind by a run that died) or nothing.
+function lockState(repo) {
+  const dir = path.join(rootOf(repo), 'lock');
+  let made;
+  try { made = fs.statSync(dir).mtimeMs; } catch { return { state: 'free' }; }
+  let held = null;
+  try { held = JSON.parse(fs.readFileSync(path.join(dir, 'owner.json'), 'utf8')); } catch { /* being written, or left behind */ }
+  if (!held || typeof held !== 'object') return Date.now() - made < 5000 ? { state: 'starting', held: { at: new Date(made).toISOString() } } : { state: 'stale' };
+  let alive = false;
+  if (Number.isInteger(held.pid) && held.pid > 0) { try { process.kill(held.pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; } }
+  const age = Date.now() - Date.parse(held.at);
+  return alive && age < LOCK_STALE_MS ? { state: 'live', held } : { state: 'stale', held };
+}
+
 function lock(repo) {
   const root = rootOf(repo);
   const dir = path.join(root, 'lock');
-  const owner = path.join(dir, 'owner.json');
   fs.mkdirSync(root, { recursive: true });
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       fs.mkdirSync(dir);
-      fs.writeFileSync(owner, JSON.stringify({ pid: process.pid, at: now() }));
+      fs.writeFileSync(path.join(dir, 'owner.json'), JSON.stringify({ pid: process.pid, at: now() }));
       return { release: () => fs.rmSync(dir, { recursive: true, force: true }) };
     } catch (err) {
       if (err.code !== 'EEXIST') throw err;
-      let held = null;
-      try { held = JSON.parse(fs.readFileSync(owner, 'utf8')); } catch { /* being written, or left behind */ }
-      let alive = false;
-      if (held && Number.isInteger(held.pid)) { try { process.kill(held.pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; } }
-      const age = Date.now() - (held ? Date.parse(held.at) : fs.statSync(dir).mtimeMs);
-      if (held && alive && age < LOCK_STALE_MS) return { held };
-      if (!held && age < 5000) return { held: { at: now() } };
+      const { state, held } = lockState(repo);
+      if (state === 'live' || state === 'starting') return { held };
       fs.rmSync(dir, { recursive: true, force: true }); // its process is gone
     }
   }
   return { held: { at: now() } };
 }
+// The run that holds the lock now, if one does; a dead run's lock is not one.
 const runningOf = (repo) => {
-  try { return JSON.parse(fs.readFileSync(path.join(rootOf(repo), 'lock', 'owner.json'), 'utf8')); } catch { return null; }
+  const { state, held } = lockState(repo);
+  return state === 'live' || state === 'starting' ? held : null;
 };
 
-// Scratch worktrees left by a run that was killed.
+const SCRATCH_RE = /^(?:run|forecast)-[0-9a-f]+$/;
+
+// Removes one of AgentHaven's own scratch worktrees: the folder and git's
+// entry for it, also when the folder is already gone. Never a global
+// `git worktree prune`, which would drop the entries of a person's worktrees
+// whose folder is missing for a while (an unmounted disk, a moved folder).
+function dropScratch(repo, dir) {
+  run(repo, repo.path, ['worktree', 'remove', '--force', dir]);
+  fs.rmSync(dir, { recursive: true, force: true });
+  const common = run(repo, repo.path, ['rev-parse', '--git-common-dir']).out.trim();
+  const admin = common && path.join(path.resolve(repo.path, common), 'worktrees');
+  let ids = [];
+  try { ids = fs.readdirSync(admin); } catch { return; }
+  const own = path.resolve(dir, '.git');
+  for (const id of ids) {
+    let gitdir = '';
+    try { gitdir = fs.readFileSync(path.join(admin, id, 'gitdir'), 'utf8').trim(); } catch { continue; }
+    if (gitdir && path.resolve(repo.path, gitdir) === own) fs.rmSync(path.join(admin, id), { recursive: true, force: true });
+  }
+}
+
+// Scratch worktrees left by a run that was killed: folders under the scratch
+// root, and git entries pointing there whose folder was deleted.
 function cleanScratch(repo, keep) {
   const root = rootOf(repo);
   let names = [];
-  try { names = fs.readdirSync(root); } catch { return; }
-  for (const name of names) {
-    if (!/^(?:run|forecast)-[0-9a-f]+$/.test(name) || name === keep) continue;
-    if (name.startsWith('forecast-') && Date.now() - fs.statSync(path.join(root, name)).mtimeMs < 3600000) continue;
-    run(repo, repo.path, ['worktree', 'remove', '--force', path.join(root, name)]);
-    fs.rmSync(path.join(root, name), { recursive: true, force: true });
+  try { names = fs.readdirSync(root); } catch { /* no scratch root yet */ }
+  for (const line of run(repo, repo.path, ['worktree', 'list', '--porcelain']).out.split('\n')) {
+    if (!line.startsWith('worktree ')) continue;
+    const dir = path.resolve(line.slice(9).trim());
+    if (path.dirname(dir) === path.resolve(root) && SCRATCH_RE.test(path.basename(dir)) && !fs.existsSync(dir) && !names.includes(path.basename(dir))) names.push(path.basename(dir));
   }
-  run(repo, repo.path, ['worktree', 'prune']);
+  for (const name of names) {
+    if (!SCRATCH_RE.test(name) || name === keep) continue;
+    const dir = path.join(root, name);
+    if (name.startsWith('forecast-') && fs.existsSync(dir) && Date.now() - fs.statSync(dir).mtimeMs < 3600000) continue;
+    dropScratch(repo, dir);
+  }
 }
 
 function scratchAt(repo, kind, sha) {
@@ -273,7 +355,7 @@ function scratchAt(repo, kind, sha) {
   const dir = path.join(rootOf(repo), name);
   fs.mkdirSync(rootOf(repo), { recursive: true });
   must(repo, repo.path, ['worktree', 'add', '--detach', dir, sha]);
-  return { dir, name, remove: () => { run(repo, repo.path, ['worktree', 'remove', '--force', dir]); fs.rmSync(dir, { recursive: true, force: true }); run(repo, repo.path, ['worktree', 'prune']); } };
+  return { dir, name, remove: () => dropScratch(repo, dir) };
 }
 
 const UNMERGED = { UU: 'both changed it', AA: 'both added it', DD: 'both deleted it', DU: 'deleted on the target, changed on the branch', UD: 'changed on the target, deleted on the branch', AU: 'added on the target', UA: 'added on the branch' };
@@ -353,6 +435,7 @@ function runTrain(store, { actor = 'agenthaven', max } = {}) {
     if (!baseSha) throw new ValidationError(`target branch ${repo.base} not found in ${repo.path}`);
     const landedSha = revParse(repo, `refs/heads/${cfg.branch}`);
     report.baseSha = baseSha;
+    report.landedSha = landedSha;
     let tip = baseSha;
     let diverged = false;
     if (landedSha && !isAncestor(repo, landedSha, baseSha)) { tip = landedSha; diverged = !isAncestor(repo, baseSha, landedSha); }
@@ -385,13 +468,17 @@ function runTrain(store, { actor = 'agenthaven', max } = {}) {
         const task = store.fresh().tasks.find((t) => t.id === entry.task);
         if (!task) { outcomes.push({ entry, status: 'gone', detail: 'its task is no longer on the board' }); continue; }
         if (!sha) { outcomes.push({ entry, status: 'gone', detail: `branch ${entry.branch} no longer exists` }); continue; }
-        const verified = task.worktree ? verifiedSha(task) : null;
-        if ((verified && verified !== sha) || (!task.worktree && entry.sha && entry.sha !== sha)) {
-          outcomes.push({ entry, sha, status: 'moved', detail: `${entry.branch} moved after the work was verified (${short(verified || entry.sha)} is now ${short(sha)}): submit the new commits, then land again` });
+        // The commit the board vouches for now, else the one that was queued.
+        const pinned = (task.worktree && verifiedSha(task)) || entry.sha;
+        if (pinned && pinned !== sha) {
+          outcomes.push({ entry, sha, status: 'moved', detail: `${entry.branch} moved after the work was verified (${short(pinned)} is now ${short(sha)}): submit the new commits, then land again` });
           continue;
         }
+        // Only what is already on the checked tip counts as landed. A branch that an
+        // unchecked merge of this round contains is stacked like any other (git merges
+        // nothing), so the checks and the bisect decide it with the merge it rides on.
+        if (isAncestor(repo, sha, green)) { outcomes.push({ entry, sha, status: 'landed', commit: green, detail: 'already part of the target' }); continue; }
         const head = must(repo, dir, ['rev-parse', 'HEAD']);
-        if (isAncestor(repo, sha, head)) { outcomes.push({ entry, sha, status: 'landed', commit: head, detail: 'already part of the target' }); continue; }
         const r = run(repo, dir, ['merge', '--no-ff', '--no-edit', '-m', `Land "${entry.title.slice(0, 120)}" (${entry.task})`, '-m', `Branch ${entry.branch} at ${short(sha)}, by ${entry.agent || 'unknown'}. Merged by the AgentHaven landing queue.`, sha]);
         if (r.code !== 0) {
           const conflict = conflictOf(repo, dir, head, sha);
@@ -449,6 +536,11 @@ function runTrain(store, { actor = 'agenthaven', max } = {}) {
     }
     report.to = green;
     return finish(store, repo, report, outcomes);
+  } catch (err) {
+    // A run that throws (a branch gone, git failing) is recorded as stopped, so
+    // a person hears of it and the scheduler waits instead of starting it again.
+    failed(store, repo, report, err);
+    throw err;
   } finally {
     try { scratch?.remove(); } catch { /* cleaned by the next run */ }
     held.release();
@@ -514,12 +606,29 @@ function finish(store, repo, report, outcomes) {
     }
     report.finishedAt = now();
     report.queued = st.queue.length;
-    st.runs.push({ id: report.id, startedAt: report.startedAt, finishedAt: report.finishedAt, by: report.by, baseSha: report.baseSha, from: report.from, to: report.to, checks: report.checks,
+    st.runs.push({ id: report.id, startedAt: report.startedAt, finishedAt: report.finishedAt, by: report.by, baseSha: report.baseSha, landedSha: report.landedSha, from: report.from, to: report.to, checks: report.checks,
       landed: report.landed.length, conflicts: report.conflicts.length, failed: report.failed.length, skipped: report.skipped.length, stopped: report.stopped ? report.stopped.reason : null });
     if (st.runs.length > LIMITS.runs) st.runs.splice(0, st.runs.length - LIMITS.runs);
   });
   if (cfg.mode === 'branch' && report.landed.length) report.take = takeLine(repo, cfg);
   return report;
+}
+
+// Records a run that threw as a stopped run, and tells the people once.
+function failed(store, repo, report, err) {
+  const cfg = settingsOf(store);
+  const detail = `the landing run failed: ${firstLine(err?.message || err)}`;
+  try {
+    store.withLock((d) => {
+      const st = stateOf(d);
+      const last = st.runs[st.runs.length - 1];
+      Store.log(d, 'agenthaven', 'landing.stopped', store.workspace, detail);
+      if (!(last?.stopped === 'error' && last.detail === detail)) Store.message(d, { from: 'agenthaven', to: 'humans', body: `The landing queue stopped: ${detail}`, task: null, kind: 'landing' });
+      st.runs.push({ id: report.id, startedAt: report.startedAt, finishedAt: now(), by: report.by, baseSha: revParse(repo, `refs/heads/${repo.base}`), landedSha: revParse(repo, `refs/heads/${cfg.branch}`),
+        from: report.from, to: null, checks: report.checks, landed: 0, conflicts: 0, failed: 0, skipped: 0, stopped: 'error', detail });
+      if (st.runs.length > LIMITS.runs) st.runs.splice(0, st.runs.length - LIMITS.runs);
+    });
+  } catch { /* the board cannot be written: the error still reaches the caller */ }
 }
 
 const takeLine = (repo, cfg) => `git merge --ff-only ${cfg.branch}   (in ${repo.path}, on ${repo.base})`;
@@ -568,9 +677,11 @@ function handBack(store, repo, o, tipName) {
 
 // Starts a run in the background (MCP and HTTP must not wait for the checks).
 function startRun(store, { actor } = {}) {
-  repoOf(store);
+  const repo = repoOf(store);
   const queued = peek(store.fresh()).queue.length;
   if (!queued) return { started: false, queued: 0, message: 'the landing queue is empty' };
+  const held = runningOf(repo);
+  if (held) return { started: false, running: true, since: held.at, queued, message: 'a landing run is already going; its results arrive in the inbox and in landing_queue' };
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'bin', 'agenthaven.js'), 'land', 'run', '--workspace', store.workspace, ...(actor ? ['--agent', actor] : [])],
     { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, AGENTHAVEN_HOME: store.dataDir, ELECTRON_RUN_AS_NODE: '1' } });
   child.unref();
@@ -578,17 +689,26 @@ function startRun(store, { actor } = {}) {
 }
 
 // With `auto` on, the dashboard server runs the queue whenever something waits in it.
-function schedule(store, { everyMs = 20000, onError = () => {} } = {}) {
+// `start` is how a run is started (a background process; tests pass their own).
+function schedule(store, { everyMs = 20000, onError = () => {}, start = startRun } = {}) {
   const tick = () => {
     try {
       const data = store.fresh();
       if (!data.settings.landing?.auto || !data.settings.repo?.path || !peek(data).queue.length) return;
       const repo = data.settings.repo;
       if (!fs.existsSync(repo.path) || runningOf(repo)) return;
-      // A run that stopped (red target, diverged branches) is not repeated until something changed.
+      // A run that stopped (red target, diverged branches) is not repeated until something
+      // changed: the target, the landing branch (a person merged or reset it) or the queue.
+      // Stops whose cause is outside the branches (a folder in the way, git failing) are
+      // also tried again after a while.
       const last = peek(data).runs.at(-1);
-      if (last?.stopped && last.baseSha === revParse(repo, `refs/heads/${repo.base}`) && !peek(data).queue.some((e) => e.at > last.finishedAt)) return;
-      startRun(store, {});
+      if (last?.stopped) {
+        const ref = (name) => revParse(repo, `refs/heads/${name}`) || null;
+        const same = (last.baseSha || null) === ref(repo.base) && (last.landedSha || null) === ref(settingsOf(store).branch) && !peek(data).queue.some((e) => e.at > last.finishedAt);
+        const retry = ['not-published', 'error'].includes(last.stopped) && Date.now() - Date.parse(last.finishedAt) >= RETRY_MS;
+        if (same && !retry) return;
+      }
+      start(store, {});
     } catch (err) { onError(err); }
   };
   const timer = setInterval(tick, everyMs);
@@ -638,9 +758,10 @@ function diffOf(repo, from, to) {
     if (plus > 0 && line.startsWith('+')) { plus -= 1; if (cur && cur.added.length < 4000) cur.added.push(line.slice(1, 401)); continue; }
     if (line.startsWith('\\')) continue;
     minus = 0; plus = 0;
-    if (line.startsWith('--- ')) { oldPath = line.startsWith('--- a/') ? line.slice(6) : null; continue; }
+    // Git ends a header path that has a space with a tab; a path that really ends in one is quoted.
+    if (line.startsWith('--- ')) { oldPath = line.startsWith('--- a/') ? line.slice(6).replace(/\t$/, '') : null; continue; }
     if (line.startsWith('+++ ')) {
-      const p = line.startsWith('+++ b/') ? line.slice(6) : oldPath;
+      const p = line.startsWith('+++ b/') ? line.slice(6).replace(/\t$/, '') : oldPath;
       cur = files.get(p) || null;
       if (cur && !line.startsWith('+++ b/')) cur.deleted = true;
       continue;
@@ -651,7 +772,9 @@ function diffOf(repo, from, to) {
     minus = m[1] === undefined ? 1 : Number(m[1]);
     plus = m[3] === undefined ? 1 : Number(m[3]);
     const start = Number(m[2]);
-    cur.ranges.push(plus ? [start, start + plus - 1] : [Math.max(1, start), Math.max(1, start) + 1]);
+    // Lines only removed leave a gap after new line `start`: [start + 0.5] is inside
+    // whatever contains both neighbours, and is never a declaration line itself.
+    cur.ranges.push(plus ? [start, start + plus - 1] : [start + 0.5, start + 0.5]);
     cur.lines += minus + plus;
   }
   return { files, partial: false };
@@ -662,6 +785,31 @@ function show(repo, sha, file) {
   if (r.code !== 0 || Number(r.out.trim()) > LIMITS.fileBytes) return null;
   const c = run(repo, repo.path, ['show', `${sha}:${file}`]);
   return c.code === 0 && !c.out.includes('\0') ? c.out : null;
+}
+
+// Adds files nobody has committed or staged yet to a snapshot commit, through
+// an index of its own: the worktree, its real index and its stash stay as they
+// are. Regular files only, up to fileBytes each and untrackedBytes in all.
+function withUntracked(repo, dir, snapshot, head, files) {
+  let budget = LIMITS.untrackedBytes;
+  const take = files.filter((f) => {
+    let st;
+    try { st = fs.lstatSync(path.join(dir, f)); } catch { return false; }
+    if (!st.isFile() || st.size > LIMITS.fileBytes || st.size > budget) return false;
+    budget -= st.size;
+    return true;
+  });
+  if (!take.length) return null;
+  const index = path.join(os.tmpdir(), `agenthaven-forecast-${process.pid}-${crypto.randomBytes(5).toString('hex')}.index`);
+  const env = { GIT_INDEX_FILE: index, GIT_LITERAL_PATHSPECS: '1' };
+  try {
+    if (run(repo, dir, ['read-tree', snapshot], { env }).code !== 0) return null;
+    for (let i = 0; i < take.length; i += 50) if (run(repo, dir, ['add', '--', ...take.slice(i, i + 50)], { env }).code !== 0) return null;
+    const tree = run(repo, dir, ['write-tree'], { env });
+    if (tree.code !== 0) return null;
+    const c = run(repo, dir, ['commit-tree', tree.out.trim(), '-p', head, '-m', 'agenthaven forecast: uncommitted and new files']);
+    return c.code === 0 && c.out.trim() ? c.out.trim() : null;
+  } finally { fs.rmSync(index, { force: true }); }
 }
 
 // One branch in flight: what it changed, down to the symbols.
@@ -676,8 +824,12 @@ function profile(repo, task, tip) {
     // `git stash create` writes a commit object of the uncommitted edits: no ref, no stash entry, no file changes.
     const s = run(repo, wt.path, ['stash', 'create', 'agenthaven forecast']);
     if (s.code === 0 && /^[0-9a-f]{40,64}$/.test(s.out.trim())) { snapshot = s.out.trim(); dirty = true; }
-    untracked = nul(run(repo, wt.path, ['ls-files', '--others', '--exclude-standard', '-z']).out).slice(0, 200);
-    if (untracked.length) dirty = true;
+    untracked = nul(run(repo, wt.path, ['ls-files', '--others', '--exclude-standard', '-z']).out).slice(0, LIMITS.untracked);
+    if (untracked.length) {
+      dirty = true;
+      // New files count with their contents: in the trial merges and the symbols they use.
+      snapshot = withUntracked(repo, wt.path, snapshot, head, untracked) || snapshot;
+    }
   }
   const base = run(repo, repo.path, ['merge-base', tip, head]).out.trim() || tip;
   const diff = diffOf(repo, base, snapshot);
@@ -704,10 +856,11 @@ function profile(repo, task, tip) {
     const has = new Set(after.map((d) => d.name));
     for (const name of has) declared.add(name);
     for (const d of before) if (!has.has(d.name) && d.name.length >= 3) removed.set(d.name, file);
-    for (const d of after) if (t.signatures.includes(d.qualified) && had.has(d.name) && d.name.length >= 3) signatures.set(d.name, file);
+    const changedLine = new Set(t.signatures);
+    for (const d of after) if (changedLine.has(d.qualified) && had.has(d.name) && d.name.length >= 3) signatures.set(d.name, file);
   }
   for (const name of declared) removed.delete(name); // moved to another file, not removed
-  for (const f of untracked) if (!changed[f]) changed[f] = { symbols: [], untracked: true };
+  for (const f of untracked) if (!changed[f]) changed[f] = { symbols: [], untracked: true }; // too large to read: by name only
   return { task, branch: wt.branch, head, snapshot, base, dirty, changed, lines, removed, signatures, idents, partial: diff.partial,
     behind: Number(run(repo, repo.path, ['rev-list', '--count', `${head}..${tip}`]).out.trim()) || 0 };
 }

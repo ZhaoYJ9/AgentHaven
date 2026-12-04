@@ -9,7 +9,13 @@ const { reservations, stale, archive, links, policy, webhooks, landing } = requi
 const { ValidationError } = require('./store');
 
 const COMMANDS = ['reserve', 'release', 'reservations', 'stale', 'archive', 'restore', 'relate', 'policy', 'dod', 'webhooks', 'land'];
-const OPTIONS = ['ttl', 'task', 'events', 'secret', 'staleHours', 'archiveDays', 'offset', 'limit', 'branch', 'mode', 'batch', 'auto', 'max'];
+// The `name=value` options of each command; any other word stays a word (a path, a DoD line).
+const OPTIONS = {
+  reserve: ['ttl', 'task'], release: ['task'], stale: ['limit'], archive: ['offset', 'limit'], policy: ['staleHours', 'archiveDays'], webhooks: ['events', 'secret'],
+  land: ['branch', 'mode', 'batch', 'auto', 'max', 'limit', 'offset'],
+};
+// ... and of each `land` verb, with how many plain words it takes (the verb included).
+const LAND = { run: [['max'], 1], status: [['limit', 'offset'], 1], queue: [['limit', 'offset'], 1], forecast: [['limit'], 1], remove: [[], 2], config: [['mode', 'branch', 'batch', 'auto'], 1] };
 
 const HELP = `  agenthaven reserve <path|glob> ... [ttl=30] [task=<id>]    reserve files for a while (--agent name); prints JSON
   agenthaven release <reservation id | all | path|glob ...> [task=<id>]   end reservations early
@@ -30,13 +36,13 @@ const HELP = `  agenthaven reserve <path|glob> ... [ttl=30] [task=<id>]    reser
   agenthaven land remove <task id>                           take a task out of the queue
   agenthaven land config [mode=branch|fast-forward] [branch=<name>] [batch=8] [auto=on|off]   human: where green work goes`;
 
-// Splits `name=value` options from plain words.
-function parse(words) {
+// Splits a command's `name=value` options from plain words.
+function parse(words, allowed = []) {
   const opts = {};
   const rest = [];
   for (const w of words) {
     const m = w.match(/^([A-Za-z]+)=(.*)$/s);
-    if (m && OPTIONS.includes(m[1])) opts[m[1]] = m[2]; else rest.push(w);
+    if (m && allowed.includes(m[1])) opts[m[1]] = m[2]; else rest.push(w);
   }
   return { opts, rest };
 }
@@ -50,7 +56,7 @@ const need = (value, usage) => { if (!value) throw new ValidationError(`usage: a
 function run(cmd, words, { store, agent } = {}) {
   const s = store();
   const actor = agent || 'you';
-  const { opts, rest } = parse(words);
+  const { opts, rest } = parse(words, OPTIONS[cmd]);
   switch (cmd) {
     case 'reserve':
       need(rest.length, 'reserve <path|glob> ... [ttl=30] [task=<id>]');
@@ -111,8 +117,13 @@ function run(cmd, words, { store, agent } = {}) {
     case 'land': {
       const usage = 'land <task id> [branch=<name>] | run [max=<n>] | status | forecast | remove <task id> | config [mode=branch|fast-forward] [branch=<name>] [batch=8] [auto=on|off]';
       const verb = need(rest[0], usage);
+      // A misspelt option or a stray word is refused, never ignored: `run mx=1` must not land the whole queue.
+      const [allowed, words] = LAND[verb] || [['branch'], 1];
+      if (rest.length > words) throw new ValidationError(`unknown word ${rest[words]} for land ${LAND[verb] ? verb : '<task id>'}; usage: agenthaven ${usage}`);
+      const other = Object.keys(opts).find((k) => !allowed.includes(k));
+      if (other) throw new ValidationError(`${other}= does not go with land ${LAND[verb] ? verb : '<task id>'}; usage: agenthaven ${usage}`);
       const taskId = (ref) => (/^land_[0-9a-f]+$/.test(ref) ? ref : require('./cli').resolveId(s, ref));
-      if (verb === 'run') { const report = landing.runTrain(s, { actor, max: opts.max === undefined ? undefined : whole(opts.max, 'max') }); return { ok: !report.stopped && !report.conflicts?.length && !report.failed?.length, ...report }; }
+      if (verb === 'run') { const report = landing.runTrain(s, { actor, max: opts.max === undefined ? undefined : whole(opts.max, 'max') }); return { ok: !report.running && !report.stopped && !report.conflicts?.length && !report.failed?.length, ...report }; }
       if (verb === 'status' || verb === 'queue') return landing.status(s, { limit: opts.limit === undefined ? undefined : whole(opts.limit, 'limit'), offset: opts.offset === undefined ? undefined : whole(opts.offset, 'offset') });
       if (verb === 'forecast') return landing.forecast(s, { limit: opts.limit === undefined ? undefined : whole(opts.limit, 'limit') });
       if (verb === 'remove') return landing.dequeue(s, taskId(need(rest[1], 'land remove <task id>')), { actor });
@@ -125,10 +136,8 @@ function run(cmd, words, { store, agent } = {}) {
           if (!['on', 'off', 'true', 'false'].includes(opts.auto)) throw new ValidationError('auto must be on or off');
           changes.auto = opts.auto === 'on' || opts.auto === 'true';
         }
-        if (rest.length > 1) throw new ValidationError(`unknown setting ${rest[1]}; ${usage}`);
         return Object.keys(changes).length ? landing.setLanding(s, changes, actor) : landing.settingsOf(s);
       }
-      if (rest.length > 1) throw new ValidationError(`usage: agenthaven ${usage}`);
       return landing.enqueue(s, taskId(verb), { actor, branch: opts.branch });
     }
     default: throw new ValidationError(`unknown command ${cmd}`);

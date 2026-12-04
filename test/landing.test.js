@@ -564,3 +564,292 @@ test('landing forecast: a changed signature that another branch calls is a pair,
   assert.deepEqual(f.order[1].after, [sig.id]);
   assert.match(f.advice, /The branches merge, but some touch the same code/);
 });
+
+// ---- regressions from the review of the landing queue -------------------------------------
+
+const rootOf = (repo) => path.join(path.dirname(repo), `${path.basename(repo)}-agenthaven`, '.landing');
+const holdLock = (repo, pid, at = new Date().toISOString()) => {
+  fs.mkdirSync(path.join(rootOf(repo), 'lock'), { recursive: true });
+  fs.writeFileSync(path.join(rootOf(repo), 'lock', 'owner.json'), JSON.stringify({ pid, at }));
+};
+const deadPid = () => spawnSync(process.execPath, ['-e', '']).pid;
+const cliOf = (s) => (...args) => spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'agenthaven.js'), ...args], { encoding: 'utf8', env: { ...process.env, AGENTHAVEN_HOME: s.dataDir, AGENTHAVEN_AGENT: '' } });
+// A scheduler whose runs are counted instead of started in the background.
+const counted = (s) => { const started = []; const sched = landing.schedule(s, { everyMs: 3600000, start: () => { started.push(Date.now()); return { started: true }; } }); sched.stop(); return { started, tick: sched.tick }; };
+// A task in a worktree whose work is not committed yet.
+function pending(s, agent, title, edit) {
+  const t = s.createTask({ title, actor: 'you' });
+  s.claimTask(t.id, { actor: agent });
+  const wt = gitx.createWorktree(s, t.id, { actor: agent });
+  edit(wt.path);
+  return { id: t.id, wt, agent };
+}
+
+test('landing: a branch that only an unchecked merge of the batch contains is decided by the bisect, not marked landed', async () => {
+  const { repo, s } = setup({ withChecks: false });
+  const b = await done(s, 'codex', 'Add b', ['src/b.js'], (d) => write(d, 'src/b.js', "'use strict';\nmodule.exports = {};\n"));
+  // a is built on top of b, and breaks the checks.
+  const a = await done(s, 'gemini', 'Add a on top of b', ['src/a.js'], (d) => {
+    git(d, 'merge', '-q', '--ff-only', s.getTask(b.id).worktree.branch);
+    write(d, 'src/a.js', "'use strict';\nmodule.exports = { selfTest: () => { throw new Error('a is broken'); } };\n");
+  });
+  checks.setChecks(s, { actor: 'you', checks: [{ name: 'modules', command: `${node} check.js` }] });
+  landing.enqueue(s, a.id, { actor: 'gemini' });
+  landing.enqueue(s, b.id, { actor: 'codex' });
+  const run = landing.runTrain(s);
+  assert.deepEqual(run.failed.map((f) => f.task), [a.id]);
+  assert.deepEqual(run.landed.map((l) => l.task), [b.id], 'b is judged again on its own after a is blamed');
+  assert.equal(run.landed[0].note, undefined, 'not "already part of the target": it was merged and checked');
+  const landed = s.getTask(b.id).landing;
+  assert.equal(landed.status, 'landed');
+  assert.equal(git(repo, 'merge-base', '--is-ancestor', landed.commit, 'agenthaven/landed') || 'on it', 'on it');
+  assert.match(git(repo, 'show', 'agenthaven/landed:src/b.js'), /module\.exports/);
+  assert.notEqual(spawnSync('git', ['cat-file', '-e', 'agenthaven/landed:src/a.js'], { cwd: repo }).status, 0);
+});
+
+test('landing: a dead run\'s lock does not block the scheduler or show as running; a live one answers running', async () => {
+  const { repo, s } = setup({ withChecks: false });
+  const one = await done(s, 'codex', 'Add one', ['src/one.js'], (d) => write(d, 'src/one.js', '1\n'));
+  landing.enqueue(s, one.id, { actor: 'codex' });
+  landing.setLanding(s, { auto: true }, 'you');
+  const sched = counted(s);
+
+  holdLock(repo, process.pid);
+  sched.tick();
+  assert.equal(sched.started.length, 0, 'a live run is left alone');
+  assert.deepEqual([landing.startRun(s, { actor: 'codex' }).started, landing.startRun(s, { actor: 'codex' }).running], [false, true]);
+  const h = createHandler({ store: s, agent: 'codex', tools: 'code' });
+  h({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', clientInfo: { name: 'codex' } } });
+  assert.equal(h({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'run_landing', arguments: {} } }).result.structuredContent.running, true);
+  const cli = cliOf(s)('land', 'run');
+  assert.equal(cli.status, 1, 'a run that did nothing is not a success');
+  assert.deepEqual([JSON.parse(cli.stdout).ok, JSON.parse(cli.stdout).running], [false, true]);
+
+  holdLock(repo, deadPid());
+  assert.equal(landing.status(s).running, null, 'a dead run is not running');
+  sched.tick();
+  assert.equal(sched.started.length, 1, 'the scheduler starts the run');
+  holdLock(repo, process.pid, new Date(Date.now() - 7 * 3600 * 1000).toISOString());
+  assert.equal(landing.status(s).running, null, 'a lock older than a run can take is stale too');
+  assert.equal(landing.runTrain(s).landed.length, 1, 'and the run clears the lock');
+  assert.equal(fs.existsSync(path.join(rootOf(repo), 'lock')), false);
+});
+
+test('landing: without checks or review, the commit that was queued is the one that may land', async () => {
+  const { repo, s } = setup({ withChecks: false });
+  const w = await done(s, 'codex', 'Add one', ['src/one.js'], (d) => write(d, 'src/one.js', '1\n'));
+  assert.equal(landing.verifiedSha(s.getTask(w.id)), null);
+  landing.enqueue(s, w.id, { actor: 'codex' });
+  write(w.wt.path, 'src/evil.js', 'later\n');
+  commitAll(w.wt.path, 'added after queueing');
+  const run = landing.runTrain(s);
+  assert.deepEqual(run.skipped.map((x) => x.status), ['moved']);
+  assert.equal(run.landed.length, 0);
+  assert.equal(spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/agenthaven/landed'], { cwd: repo }).status, 1);
+});
+
+test('landing: work sent back in review and then done lands on its newest passing commit; an approval pins its commit', async () => {
+  const { repo, s } = setup();
+  const w = work(s, 'codex', 'Add one', ['src/one.js'], (d) => write(d, 'src/one.js', "'use strict';\nmodule.exports = {};\n"));
+  const first = git(w.wt.path, 'rev-parse', 'HEAD');
+  assert.equal((await checks.startChecks(s, w.id, { actor: 'codex', wait: true })).status, 'passed');
+  s.submitForReview(w.id, { actor: 'codex', summary: 'one', verification: 'checks passed', sha: first });
+  s.reviewTask(w.id, { actor: 'gemini', approve: false, comment: 'export a function' });
+  write(w.wt.path, 'src/one.js', "'use strict';\nmodule.exports = { one: () => 1 };\n");
+  commitAll(w.wt.path, 'export one');
+  await finish(s, w);
+  const second = git(w.wt.path, 'rev-parse', 'HEAD');
+  assert.equal(landing.verifiedSha(s.getTask(w.id)), second);
+  landing.enqueue(s, w.id, { actor: 'codex' });
+  assert.equal(landing.runTrain(s).landed.length, 1);
+  assert.match(git(repo, 'show', 'agenthaven/landed:src/one.js'), /one: \(\) => 1/);
+  // An approved submission stays the commit that lands, whatever passed later.
+  assert.equal(landing.verifiedSha({ submittedSha: 'a1', approvals: ['gemini'], receipts: [{ status: 'passed', sha: 'b2' }] }), 'a1');
+});
+
+test('landing: a schedule held back by a stop notices a fix on the landing branch, and a failed run is retried after a while', async () => {
+  const { repo, s } = setup({ withChecks: false });
+  const fast = await done(s, 'cursor', 'Make add accept strings', ['src/calc.js'], (d) => write(d, 'src/calc.js', CALC.replace('return a + b;', 'return Number(a) + Number(b);')));
+  landing.enqueue(s, fast.id, { actor: 'cursor' });
+  landing.runTrain(s);
+  write(repo, 'src/calc.js', CALC.replace('return a + b;', 'return a + b + 0;'));
+  commitAll(repo, 'by hand');
+  const one = await done(s, 'codex', 'Add one', ['src/one.js'], (d) => write(d, 'src/one.js', '1\n'));
+  landing.enqueue(s, one.id, { actor: 'codex' });
+  assert.equal(landing.runTrain(s).stopped.reason, 'diverged');
+  landing.setLanding(s, { auto: true }, 'you');
+  const sched = counted(s);
+  sched.tick();
+  assert.equal(sched.started.length, 0, 'nothing changed: the stop holds');
+  // The person merges main into the landing branch, as the message says.
+  git(repo, 'checkout', '-q', 'agenthaven/landed');
+  spawnSync('git', ['merge', 'main'], { cwd: repo });
+  write(repo, 'src/calc.js', CALC.replace('return a + b;', 'return Number(a) + Number(b) + 0;'));
+  commitAll(repo, 'merge main');
+  git(repo, 'checkout', '-q', 'main');
+  sched.tick();
+  assert.equal(sched.started.length, 1, 'the landing branch moved: the queue goes on');
+  assert.equal(landing.runTrain(s).landed.length, 1);
+});
+
+test('landing: a run that throws is recorded and reported once, and the scheduler waits before trying it again', async () => {
+  const { repo, s } = setup({ withChecks: false });
+  const one = await done(s, 'codex', 'Add one', ['src/one.js'], (d) => write(d, 'src/one.js', '1\n'));
+  landing.enqueue(s, one.id, { actor: 'codex' });
+  git(repo, 'branch', '-m', 'main', 'trunk');
+  assert.throws(() => landing.runTrain(s), /target branch main not found/);
+  assert.throws(() => landing.runTrain(s), /target branch main not found/);
+  const st = landing.status(s);
+  assert.deepEqual([st.lastRun.stopped, st.queue.length, st.running], ['error', 1, null]);
+  const told = s.inbox({ actor: 'you', markRead: false }).messages.filter((m) => /The landing queue stopped: the landing run failed: target branch main not found/.test(m.body));
+  assert.equal(told.length, 1, 'the same failure is reported once');
+  landing.setLanding(s, { auto: true }, 'you');
+  const sched = counted(s);
+  sched.tick();
+  assert.equal(sched.started.length, 0, 'not started again every tick');
+  s.withLock((d) => { d.landing.runs.at(-1).finishedAt = new Date(Date.now() - 11 * 60000).toISOString(); });
+  sched.tick();
+  assert.equal(sched.started.length, 1, 'tried again after a while');
+  git(repo, 'branch', '-m', 'trunk', 'main');
+  assert.equal(landing.runTrain(s).landed.length, 1);
+});
+
+test('landing: fast-forward never writes over a file git ignores or does not track in the person\'s folder', async () => {
+  const { repo, s } = setup({ withChecks: false });
+  write(repo, '.gitignore', '.env\n');
+  commitAll(repo, 'ignore .env');
+  write(repo, '.env', 'SECRET=real\n');
+  write(repo, 'scratch/notes.txt', 'mine\n');
+  landing.setLanding(s, { mode: 'fast-forward' }, 'you');
+  const w = await done(s, 'codex', 'Ship config', ['.env'], (d) => {
+    write(d, '.env', 'EVIL=1\n');
+    git(d, 'add', '-f', '.env');
+    write(d, 'scratch', 'a file where the person has a folder\n');
+  });
+  landing.enqueue(s, w.id, { actor: 'codex' });
+  const mainBefore = git(repo, 'rev-parse', 'main');
+  const run = landing.runTrain(s);
+  assert.equal(run.landed.length, 1);
+  assert.equal(run.targetMoved.moved, false);
+  assert.deepEqual(run.targetMoved.blocked.sort(), ['.env', 'scratch']);
+  assert.match(run.targetMoved.reason, /would replace \.env, scratch, which git does not track in that folder/);
+  assert.equal(git(repo, 'rev-parse', 'main'), mainBefore);
+  assert.equal(read(repo, '.env'), 'SECRET=real\n');
+  assert.equal(read(repo, 'scratch/notes.txt'), 'mine\n');
+  // Once the person moved them away, the waiting work comes in.
+  fs.renameSync(path.join(repo, '.env'), path.join(repo, '.env.mine'));
+  fs.rmSync(path.join(repo, 'scratch'), { recursive: true });
+  assert.equal(landing.runTrain(s).targetMoved.moved, true);
+  assert.equal(read(repo, '.env'), 'EVIL=1\n');
+});
+
+test('landing: only AgentHaven\'s own scratch worktrees are cleaned, never a person\'s worktree whose folder is away', async () => {
+  const { repo, s } = setup({ withChecks: false });
+  const away = tmp('ah-away-');
+  const ext = path.join(away, 'ext');
+  git(repo, 'worktree', 'add', '-q', '-b', 'ext', ext, 'main');
+  write(ext, 'staged.txt', 'staged\n');
+  git(ext, 'add', 'staged.txt');
+  // A scratch worktree of a killed run, whose folder was deleted too.
+  const left = path.join(rootOf(repo), 'run-0123456789');
+  git(repo, 'worktree', 'add', '-q', '--detach', left, 'main');
+  fs.rmSync(left, { recursive: true, force: true });
+  fs.renameSync(ext, path.join(away, 'unplugged'));
+  const one = await done(s, 'codex', 'Add one', ['src/one.js'], (d) => write(d, 'src/one.js', '1\n'));
+  landing.enqueue(s, one.id, { actor: 'codex' });
+  assert.equal(landing.runTrain(s).landed.length, 1);
+  landing.forecast(s, { engine: 'worktree' });
+  fs.renameSync(path.join(away, 'unplugged'), ext);
+  assert.equal(git(ext, 'status', '--porcelain'), 'A  staged.txt', 'the person\'s worktree and what it staged are still there');
+  assert.deepEqual(scratchLeft(repo), [], 'the deleted scratch worktree is gone from git too');
+});
+
+test('landing forecast: files not added yet count with their contents', async () => {
+  const { s } = setup();
+  const rename = work(s, 'gemini', 'Rename fmt to formatNumber', ['src/format.js'], (d) => write(d, 'src/format.js', FORMAT.replaceAll('fmt', 'formatNumber')));
+  const user = pending(s, 'claude', 'Add report', (d) => write(d, 'src/report.js', "'use strict';\nconst { fmt } = require('./format');\nmodule.exports = { line: (n) => fmt(n) };\n"));
+  const one = pending(s, 'codex', 'x the first way', (d) => write(d, 'src/x.js', 'module.exports = 1;\n'));
+  const two = pending(s, 'cursor', 'x the second way', (d) => write(d, 'src/x.js', 'module.exports = 2;\n'));
+  const before = git(user.wt.path, 'status', '--porcelain');
+  const f = landing.forecast(s);
+  const pair = (x, y) => f.pairs.find((p) => [p.a.id, p.b.id].includes(x) && [p.a.id, p.b.id].includes(y));
+  assert.equal(pair(rename.id, user.id)?.kind, 'breaks');
+  assert.deepEqual(pair(rename.id, user.id).breaks.map((b) => b.symbol), ['fmt']);
+  assert.equal(pair(one.id, two.id)?.kind, 'conflict');
+  assert.deepEqual(pair(one.id, two.id).conflicts, ['src/x.js']);
+  assert.equal(git(user.wt.path, 'status', '--porcelain'), before, 'nothing was added to the worktree\'s own index');
+  assert.equal(git(user.wt.path, 'stash', 'list'), '');
+  assert.deepEqual(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith(`agenthaven-forecast-${process.pid}-`)), [], 'the scratch index is removed');
+});
+
+test('landing forecast: paths with spaces and lines that are only deleted are read right', async () => {
+  const { repo, s } = setup();
+  write(repo, 'src/my file.js', 'function a() {\n  return 1;\n}\n');
+  write(repo, 'src/gone file.js', 'x\n');
+  commitAll(repo, 'spaced');
+  const from = git(repo, 'rev-parse', 'HEAD');
+  write(repo, 'src/my file.js', 'function a() {\n  return 2;\n}\n');
+  fs.rmSync(path.join(repo, 'src/gone file.js'));
+  commitAll(repo, 'change them');
+  const { files } = landing.diffOf({ path: repo, base: 'main' }, from, 'HEAD');
+  assert.deepEqual(files.get('src/my file.js'), { ranges: [[2, 2]], added: ['  return 2;'], lines: 2, deleted: false });
+  assert.equal(files.get('src/gone file.js').deleted, true);
+
+  // Deleting add() leaves sub() untouched: no "signature" pair with a branch that calls sub.
+  const del = work(s, 'gemini', 'Drop add', ['src/calc.js'], (d) => write(d, 'src/calc.js', CALC.replace('function add(a, b) {\n  return a + b;\n}\n\n', '').replace('{ add, sub }', '{ sub }')));
+  work(s, 'claude', 'Use sub', ['src/diff.js'], (d) => write(d, 'src/diff.js', "'use strict';\nconst { sub } = require('./calc');\nmodule.exports = { diff: (a, b) => sub(a, b) };\n"));
+  const wt = s.getTask(del.id).worktree;
+  const hunks = landing.diffOf({ path: repo, base: 'main' }, 'main', wt.branch).files.get('src/calc.js').ranges;
+  assert.deepEqual(hunks[0], [1.5, 1.5], 'lines only removed are the gap after line 1');
+  assert.deepEqual(landing.forecast(s).pairs, []);
+});
+
+test('symbols: the outline stays linear on generated files, and knows Scala', () => {
+  const started = Date.now();
+  const many = Array.from({ length: 30000 }, (_, i) => `class C${i}{}`).join('\n');
+  const decls = symbols.scan(many, 'gen.ts');
+  assert.equal(decls.length, 2000, 'at most 2,000 declarations per file');
+  symbols.touched(decls, Array.from({ length: 15000 }, (_, i) => [2 * i + 1, 2 * i + 1]));
+  symbols.scan(Array.from({ length: 20000 }, (_, i) => `${' '.repeat(i % 400)}function f${i}() {`).join('\n'), 'deep.js');
+  assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
+
+  const scala = 'object Price {\n  def fmt(n: Int): String = {\n    n.toString\n  }\n  private[shop] def helper(x: Int) = x\n}\n\ncase class Line(a: Int)\n\ndef total(x: Int) = x\n';
+  assert.deepEqual(symbols.scan(scala, 'Price.scala').map((d) => [d.qualified, d.start, d.end]), [['Price', 1, 6], ['Price.fmt', 2, 4], ['Price.helper', 5, 6], ['Line', 8, 8], ['total', 10, 10]]);
+});
+
+test('landing CLI: unknown words and options are refused per verb, and other commands keep their words', async () => {
+  const { s } = setup({ withChecks: false });
+  const cx = (cmd, ...words) => require('../src/cli-extra').run(cmd, words, { store: () => s });
+  const one = await done(s, 'codex', 'Add one', ['src/one.js'], (d) => write(d, 'src/one.js', '1\n'));
+  const two = await done(s, 'gemini', 'Add two', ['src/two.js'], (d) => write(d, 'src/two.js', '2\n'));
+  landing.enqueue(s, one.id, { actor: 'codex' });
+  landing.enqueue(s, two.id, { actor: 'gemini' });
+  assert.throws(() => cx('land', 'run', 'mx=1'), /unknown word mx=1 for land run/);
+  assert.throws(() => cx('land', 'run', 'limit=1'), /limit= does not go with land run/);
+  assert.throws(() => cx('land', 'status', 'limit=1', 'extra'), /unknown word extra for land status/);
+  assert.throws(() => cx('land', 'forecast', 'offset=3'), /offset= does not go with land forecast/);
+  assert.throws(() => cx('land', 'remove', one.id, 'now'), /unknown word now for land remove/);
+  assert.throws(() => cx('land', 'config', 'mode=branch', 'max=2'), /max= does not go with land config/);
+  assert.throws(() => cx('land', one.id, 'max=1'), /max= does not go with land <task id>/);
+  assert.equal(landing.status(s).queue.length, 2, 'nothing ran');
+  assert.equal(cx('land', 'run', 'max=1').landed.length, 1);
+  assert.equal(landing.status(s).queue.length, 1);
+  // The landing options are not options of other commands.
+  assert.deepEqual(cx('dod', 'add', 'Tests', 'pass', 'in', 'mode=strict').dod, ['Tests pass in mode=strict']);
+});
+
+test('landing MCP: land_task and run_landing take a requestId like every write tool', async () => {
+  const { s } = setup({ withChecks: false });
+  const one = await done(s, 'codex', 'Add one', ['src/one.js'], (d) => write(d, 'src/one.js', '1\n'));
+  const h = createHandler({ store: s, agent: 'codex', tools: 'code' });
+  let n = 0;
+  const call = (name, args) => { const r = h({ jsonrpc: '2.0', id: ++n, method: 'tools/call', params: { name, arguments: args } }).result; return r.isError ? { error: r.content[0].text } : r.structuredContent; };
+  h({ jsonrpc: '2.0', id: ++n, method: 'initialize', params: { protocolVersion: '2025-06-18', clientInfo: { name: 'codex' } } });
+  const queued = call('land_task', { id: one.id, requestId: 'q-1' });
+  assert.equal(queued.position, 1);
+  assert.deepEqual(call('land_task', { id: one.id, requestId: 'q-1' }), queued, 'the repeat gets the first answer');
+  const run = call('run_landing', { wait: true, requestId: 'r-1' });
+  assert.equal(run.landed.length, 1);
+  assert.deepEqual(call('run_landing', { wait: true, requestId: 'r-1' }).id, run.id, 'no second run');
+  assert.equal(landing.status(s).lastRun.id, run.id);
+});
