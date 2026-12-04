@@ -369,7 +369,7 @@ test('guard: the existing rules also match fullwidth, split and continued text',
   assert.deepEqual(inspect(`token ${TOKEN}`), { text: 'token [GitHub token removed]', secrets: ['GitHub token'], injection: [] });
 
   // Documented limits: encodings are not decoded.
-  for (const text of [Buffer.from(TOKEN).toString('base64'), Buffer.from(TOKEN).toString('hex'), TOKEN.replace('_', '%5F'), `${half} ${rest}`]) {
+  for (const text of [Buffer.from(TOKEN).toString('base64'), Buffer.from(TOKEN).toString('hex'), TOKEN.replaceAll('_', '%5F'), `${half} ${rest}`]) {
     assert.deepEqual(inspect(text).secrets, [], text);
   }
   // Every rule can run on the shadow: all of them are global.
