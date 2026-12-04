@@ -14,6 +14,7 @@ const dreams = require('./dream');
 const checks = require('./checks');
 const gitx = require('./git');
 const connect = require('./connect');
+const board = require('./board');
 
 const UI_DIR = path.join(__dirname, '..', 'ui');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
@@ -110,8 +111,11 @@ function createServer({ store, dataDir, human = 'you', onError = () => {}, dream
       if (b.auto !== false && conn.auto) runAuto();
       return connState();
     }],
-    ['GET', /^\/api\/tasks$/, (q, b, a) => a.s.listTasks({ status: q.get('status') || undefined, assignee: q.get('assignee') || undefined })],
-    ['POST', /^\/api\/tasks$/, (q, b, a) => a.s.createTask({ ...b, actor: a.actor })],
+    // The dashboard gets the whole list; a caller that pages (limit, cursor, ready or fields) gets {tasks, total, nextCursor}.
+    ['GET', /^\/api\/tasks$/, (q, b, a) => (['limit', 'cursor', 'ready', 'fields'].some((k) => q.has(k))
+      ? board.pageTasks(a.s, { status: q.get('status') || undefined, assignee: q.get('assignee') || undefined, ready: q.get('ready') ?? undefined, limit: q.get('limit') ?? undefined, cursor: q.get('cursor') ?? undefined, fields: q.get('fields') ?? undefined, actor: a.actor })
+      : a.s.listTasks({ status: q.get('status') || undefined, assignee: q.get('assignee') || undefined }))],
+    ['POST', /^\/api\/tasks$/, (q, b, a) => board.createTask(a.s, { ...b, actor: a.actor })],
     ['GET', /^\/api\/tasks\/next$/, (q, b, a) => a.s.nextTask({ actor: a.actor, claim: false })],
     ['POST', /^\/api\/tasks\/next$/, (q, b, a) => { const r = a.s.nextTask({ actor: a.actor, claim: b.claim !== false, skills: b.skills }); if (r.task) r.task = lessons(a.s, r.task, a.actor); return r; }],
     ['GET', /^\/api\/tasks\/([\w-]+)$/, (q, b, a, id) => lessons(a.s, a.s.getTask(id), a.actor)],
@@ -176,6 +180,11 @@ function createServer({ store, dataDir, human = 'you', onError = () => {}, dream
       return { dir, linked: true, instructions: workboard.agentInstructions(dir) };
     }],
     ['DELETE', /^\/api\/workboard$/, (q, b, a) => { a.s.setSettings({ workboardDir: null }, a.actor); link(a.s, null); return { linked: false }; }],
+    ['GET', /^\/api\/search$/, (q, b, a) => board.searchTasks(a.s, { query: q.get('q') ?? undefined, status: q.get('status') || undefined, limit: q.get('limit') ?? undefined, notes: q.get('notes') ?? undefined })],
+    ['GET', /^\/api\/brief$/, (q, b, a) => board.brief(a.s, { actor: a.actor, markSeen: a.asAgent && q.get('peek') !== 'true' })],
+    ['GET', /^\/api\/templates$/, (q, b, a) => board.listTemplates(a.s)],
+    ['PUT', /^\/api\/templates\/([\w-]+)$/, (q, b, a, name) => board.setTemplate(a.s, { actor: a.actor, name, template: b })],
+    ['DELETE', /^\/api\/templates\/([\w-]+)$/, (q, b, a, name) => board.setTemplate(a.s, { actor: a.actor, name, template: null })],
   ];
 
   // Server-sent events: one "change" message whenever the workspace file changes.

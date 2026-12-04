@@ -51,8 +51,8 @@ HTTP schemas; existing Store validation remains authoritative.
 | `POST` | `/api/connections` | Install one/all client configurations; Human HTTP | `client` or `all: true`; no MCP equivalent |
 | `DELETE` | `/api/connections/:id` | Uninstall client configuration; Human HTTP | Client id in path; no MCP equivalent |
 | `PATCH` | `/api/connections` | Enable/disable automatic connection; Human HTTP | `auto` (`false` disables); no MCP equivalent |
-| `GET` | `/api/tasks` | List tasks; Agent | Query `status`, `assignee`; [`list_tasks`](../src/mcp.js) |
-| `POST` | `/api/tasks` | Create task; Agent | `title`, optional `description`, `files`, `dependsOn`, `priority`, `skills`, `criteria`, `review`, `budget`, `parent`, `reviewsRequired`, `reviewer`; [`create_task`](../src/mcp.js) |
+| `GET` | `/api/tasks` | List tasks; Agent | Query `status`, `assignee` return the whole list as an array. With `limit` (default 50, max 200), `cursor`, `ready` (`true`/`false`) or `fields` (comma-separated, or `all`) the answer is one page: `{ tasks, total, limit, nextCursor, readyFor }`, short rows, and `notReady` reasons on open tasks that cannot start; [`list_tasks`](../src/mcp.js) |
+| `POST` | `/api/tasks` | Create task; Agent | `title`, optional `description`, `files`, `dependsOn`, `priority`, `skills`, `criteria`, `review`, `budget`, `parent`, `reviewsRequired`, `reviewer`, `template` (a template name); [`create_task`](../src/mcp.js) |
 | `GET` | `/api/tasks/next` | Preview next available task without claiming; Agent | None; [`next_task`](../src/mcp.js) with `claim: false` |
 | `POST` | `/api/tasks/next` | Select and normally claim next task; Agent | `claim` defaults true, optional `skills`; [`next_task`](../src/mcp.js) (MCP claim default differs) |
 | `GET` | `/api/tasks/:id` | Read task plus lessons; Agent | Task id; [`get_task`](../src/mcp.js) |
@@ -107,6 +107,11 @@ HTTP schemas; existing Store validation remains authoritative.
 | `POST` | `/api/workboard` | Link/create folder and start sync; Agent | Absolute `dir`; no MCP equivalent |
 | `DELETE` | `/api/workboard` | Stop sync and unlink folder; Agent | Empty body; no MCP equivalent |
 | `GET` | `/api/stream` | Subscribe to workspace changes; Agent | SSE, `change` events and keepalive comments; no MCP equivalent |
+| `GET` | `/api/search` | Search tasks and notes by words, ranked, with snippets; Agent | Query `q` (required), `status`, `limit` (default 10, max 50), `notes=false`; [`search_tasks`](../src/mcp.js) |
+| `GET` | `/api/brief` | Board digest for the caller: changes since its last brief, held tasks, ready tasks, questions; Agent | Query `peek=true` keeps the cursor; without the actor header nothing is marked as seen; [`brief`](../src/mcp.js) |
+| `GET` | `/api/templates` | List task templates; Agent | None; [`list_templates`](../src/mcp.js) |
+| `PUT` | `/api/templates/:name` | Set a task template; Human HTTP (a Store-recognized human) | Body is the template: `description`, `priority`, `files`, `skills`, `criteria`, `review`, `reviewsRequired`, `reviewer`; no MCP equivalent |
+| `DELETE` | `/api/templates/:name` | Remove a task template; Human HTTP (a Store-recognized human) | Template name in path; no MCP equivalent |
 
 Connection writes change actual client configuration. Repository/check settings
 can cause local processes to run later. Use a scratch application home for

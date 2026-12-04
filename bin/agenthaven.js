@@ -16,11 +16,14 @@ for (const a of rawArgs) {
   else args.push(a);
 }
 const fail = (msg) => { console.error(msg); process.exit(1); };
+// The board commands (task, brief, doctor, export, import, templates) parse their
+// own options in src/cli.js, with their own --help and exit codes.
+const BOARD_COMMANDS = new Set(require('../src/cli').COMMANDS);
 // Refuse flags the command does not know, and flags without the value they
 // need, before anything is read or written. `hook` stays tolerant: editors
 // call it and it must never fail on an extra argument. `--off` keeps its own
 // usage error in the `connect` command, and `checks --clear` keeps its own.
-if (cmd !== 'hook') {
+if (cmd !== 'hook' && !BOARD_COMMANDS.has(cmd)) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (!a.startsWith('--')) continue;
@@ -81,6 +84,13 @@ Usage:
   agenthaven radar                                           files changed on more than one active branch
   agenthaven dream        [--workspace name]                 look back at past mistakes now and propose lessons
   agenthaven dream --prompt                                  print the instructions for a Claude (or other LLM) dreaming agent
+  agenthaven task <list|ready|show|search|create|claim|next|progress|check|comment|done|release> [--agent name] [--json]
+                                                             work on the board from a shell, no MCP needed (agenthaven task --help)
+  agenthaven brief        [--agent name] [--json]            what changed since your last session, what you hold, what is ready
+  agenthaven doctor       [--fix] [--json]                   check the workspace and the install; every finding says how to fix it
+  agenthaven export       [--format json|jsonl|markdown] [--out file]   back up the board, or print it as Markdown for people
+  agenthaven import <file> [--merge|--replace] [--dry-run]   read an export back (validated, Guard applied)
+  agenthaven templates    [set <name> ...|remove <name>]     task templates for "task create --template" and create_task
 
 Scripts and training jobs can use the HTTP API of "serve" with the header
 X-AgentHaven-Agent: <name> (see examples/report_progress.py).
@@ -90,7 +100,7 @@ Data is stored in ${defaultDataDir()} (override with AGENTHAVEN_HOME).`;
 // `agenthaven <command> --help` (or -h) prints the usage and stops, before the
 // command reads or writes anything: people ask for help to learn what a command
 // does before they run it (#179). `hook` is left alone, as above.
-if (cmd !== 'hook' && (has('help') || args.includes('-h'))) {
+if (cmd !== 'hook' && !BOARD_COMMANDS.has(cmd) && (has('help') || args.includes('-h'))) {
   console.log(HELP);
   process.exit(0);
 }
@@ -109,7 +119,8 @@ const requireKnownWorkspace = (name) => {
 // The commands people type, for the "Did you mean" hint on a typo. Keep it in
 // step with the switch below; `run-checks` is internal and left out (#209).
 const COMMANDS = ['serve', 'mcp', 'tools', 'connect', 'config', 'link', 'unlink', 'sync', 'instructions',
-  'board', 'status', 'repo', 'checks', 'radar', 'dream', 'hook', 'version', 'help'];
+  'board', 'status', 'repo', 'checks', 'radar', 'dream', 'hook', 'version', 'help',
+  'task', 'brief', 'doctor', 'export', 'import', 'templates'];
 // Edit distance where swapping two neighbouring letters counts as one edit, so
 // `stauts` is one edit from `status`.
 const editDistance = (a, b) => {
@@ -331,6 +342,9 @@ switch (cmd) {
   case 'hook': // called by editor hooks (the Claude Code plugin); reads JSON on stdin
     require('../src/hooks').run(positional[0], { store, agent: flag('agent', process.env.AGENTHAVEN_AGENT || 'claude-code') })
       .then((code) => { process.exitCode = code; });
+    break;
+  case 'task': case 'brief': case 'doctor': case 'export': case 'import': case 'templates':
+    process.exitCode = require('../src/cli').run(cmd, rawArgs);
     break;
   case 'help': case '--help': case '-h':
     console.log(HELP);
