@@ -285,6 +285,7 @@ switch (cmd) {
     break;
   }
   case 'sync': {
+    requireKnownWorkspace(workspace);
     const wb = require('../src/workboard');
     const s = store();
     const dir = linkedDir(s);
@@ -300,9 +301,11 @@ switch (cmd) {
     setInterval(() => {}, 1 << 30);
     break;
   }
-  case 'instructions':
+  case 'instructions': {
+    requireKnownWorkspace(workspace);
     console.log(require('../src/workboard').agentInstructions(linkedDir(store())));
     break;
+  }
   case 'board': {
     const s = store(); // validates the workspace name before anything else
     requireKnownWorkspace(workspace);
