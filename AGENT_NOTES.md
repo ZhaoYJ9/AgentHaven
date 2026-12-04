@@ -41,6 +41,7 @@
 - Plugin inside the packaged app runs through the app exe with `ELECTRON_RUN_AS_NODE=1`, hence `asar: false`.
 - Updates require `version` (optimistic concurrency) → HTTP 409 / MCP `isError`.
 - Signing: separate `WIN_*` / `MAC_*` secrets (one CSC_LINK can't serve both). macOS auto-update needs the `zip` target and a signed+notarized build.
+- npm: `.github/workflows/publish-npm.yml` publishes the CLI and MCP server (`bin`, `src`, `ui`, `examples`) with trusted publishing when main holds a version npm lacks; without the npm setup it warns and stays green. The desktop app is not in the npm package.
 - Auto-update only sees *published* releases; CI creates drafts. `.github/workflows/publish-release.yml` (workflow_dispatch, input `tag`, default the package.json version) publishes one after checking for `latest.yml`, `latest-mac.yml`, `.exe` and `.dmg`, and deletes older unpublished drafts (tags are kept).
 
 ## Conventions
