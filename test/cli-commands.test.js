@@ -93,6 +93,29 @@ test('dream refuses an unknown workspace without creating it', () => {
   assert.ok(!fs.existsSync(path.join(home, 'mian.json')), 'unknown workspace was not created');
 });
 
+test('radar requires a known workspace and reports on a configured one', () => {
+  const { home, share, run } = fixture();
+  const git = (...args) => spawnSync('git', args, { cwd: share, encoding: 'utf8' });
+  assert.equal(git('init', '-b', 'main').status, 0);
+  const commit = git('-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+    '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'init');
+  assert.equal(commit.status, 0, commit.stderr);
+  const setup = run('repo', share, '--workspace', 'main');
+  assert.equal(setup.status, 0, setup.stderr);
+
+  const bad = run('radar', '--workspace', 'mian');
+  assert.equal(bad.status, 1);
+  assert.equal(bad.stdout, '');
+  assert.match(bad.stderr, /no workspace named "mian"; existing workspaces: default, main/);
+  assert.ok(!fs.existsSync(path.join(home, 'mian.json')), 'unknown workspace was not created');
+
+  const good = run('radar', '--workspace', 'main');
+  assert.equal(good.status, 0, good.stderr);
+  const { branches, conflicts } = JSON.parse(good.stdout);
+  assert.deepEqual(branches, []);
+  assert.deepEqual(conflicts, []);
+});
+
 test('dream --prompt works with an unknown workspace', () => {
   const { run } = fixture();
   const prompt = run('dream', '--prompt', '--workspace', 'mian');

@@ -212,6 +212,7 @@ Three problems hurt multi-agent work most in practice. AgentHaven handles each o
 - `create_worktree` gives each task its own worktree and branch.
 - `check_scope` compares what the agent really changed (commits and uncommitted files) with the files its task claims, and messages both agents when it touched someone else's files.
 - `conflict_radar` lists files changed on more than one active branch, so you serialise that work before anyone merges.
+- Run `agenthaven radar --workspace <name>` for the same report in the CLI. The command lists the available workspaces if the name is unknown.
 
 **Verified checks: proof instead of claims.** Agents report passing tests they never ran, and are known to edit tests until they pass.
 - A human sets the check commands, such as `npm test`. Agents can run them but never change them.
