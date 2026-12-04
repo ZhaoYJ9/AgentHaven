@@ -128,9 +128,12 @@ conflict, and the tasks and commits that changed the file on the target.
   configured, that means AgentHaven's own passing run on the commit.
 - The agent who did the task, the lead or a person queues it.
 - The branch is the one of the task's worktree (`create_worktree`), and its
-  head is still the commit that was verified. A commit added after approval is
-  refused when you queue it, and again when the queue reaches it
-  (`skipped`, status `moved`): submit the new commits first.
+  head is still the commit that was verified: the one a reviewer approved,
+  else the newest one AgentHaven's checks passed on. A commit added after that
+  is refused when you queue it, and again when the queue reaches it
+  (`skipped`, status `moved`): submit the new commits first. With no checks
+  and no review, the commit the branch was at when it was queued is the one
+  that may land.
 - A task without a worktree can land a branch given by name (`branch`), when
   the lead or a person queues it, or when the branch head is the commit that
   was submitted for review.
@@ -140,9 +143,14 @@ nothing.
 
 ## What a run does, exactly
 
-- **One run at a time** per repository. A second `run_landing` answers
-  `running: true`. A run whose process died is noticed and cleaned up by the
-  next one.
+- **One run at a time** per repository. A second `run_landing` (and `POST
+  /api/landing/run`) answers `started: false, running: true`; `agenthaven land
+  run` then prints `ok: false`. A run whose process died does not count as
+  running: its lock is cleaned up by the next run, and the scheduler starts
+  that run as usual.
+- **A run that fails** (the target branch is gone, git itself fails) is
+  recorded in `landing_queue` with `stopped: "error"`, and the people on the
+  board get a message.
 - **Where it starts.** From the landing branch when it is ahead of the target,
   otherwise from the target. When the target got commits of its own in the
   meantime, they are merged into the landing branch first (`Sync main into
@@ -150,7 +158,9 @@ nothing.
   `stopped.reason: "diverged"` and a person decides.
 - **Batches.** Up to `batch` tasks (8 by default) are merged on top of each
   other, in queue order, and checked together. A branch that does not merge is
-  set aside as a conflict; the others go on.
+  set aside as a conflict; the others go on. A branch that is already in the
+  checked tip counts as landed; one that only an unchecked merge of the batch
+  contains is judged with that merge, by the checks and the bisect.
 - **Bisecting.** When the stack is red, the checks run on the middle of it
   until the first merge that breaks them is found. Everything before it lands.
   Everything after it, and every conflict that was found on top of it, is
@@ -179,22 +189,30 @@ A person chooses, with `agenthaven land config` or `PATCH
 | `mode` | `branch` | `branch`: green work waits on the landing branch; you take it with `git merge --ff-only agenthaven/landed`. `fast-forward`: the target branch moves too. |
 | `branch` | `agenthaven/landed` | The landing branch. |
 | `batch` | `8` | How many tasks are checked together (1 to 20). 1 checks every task on its own. |
-| `auto` | `off` | `on`: a worktree task that becomes done enters the queue by itself, and the dashboard server (`agenthaven serve`, or the desktop app) runs the queue while something waits in it. |
+| `auto` | `off` | `on`: a worktree task that becomes done enters the queue by itself, and the dashboard server (`agenthaven serve`, or the desktop app) runs the queue while something waits in it. After a run that stopped, it waits until the target, the landing branch or the queue changes; a run that could not publish or that failed is also tried again after ten minutes. |
 
 In `fast-forward` mode a target branch that nobody has checked out moves with
 a compare-and-swap on the ref. A target that is checked out (usually your own
 folder) is fast-forwarded there by `git merge --ff-only`, which keeps your
 uncommitted edits and refuses, changing nothing, when one of them is in a file
-the landed work changes. The report then says `targetMoved.moved: false` with
-git's reason, and the work waits on the landing branch until the next run.
-Branches only ever move forward; nothing is force-updated.
+the landed work changes. Git would replace a file it ignores there (`.env`,
+local settings) without asking, so AgentHaven first compares the incoming
+files with the folder and refuses when the landed work would write over
+anything git does not track there, ignored or not. The report then says
+`targetMoved.moved: false` with the reason (and `blocked`, the paths in the
+way), and the work waits on the landing branch until the next run. The same
+holds for the landing branch when someone has it checked out. Branches only
+ever move forward; nothing is force-updated.
 
 ## The forecast
 
 `landing_forecast` looks at every task that has a worktree and is not landed
 yet (20 at most, the most recently active first), **including edits that are
 not committed**: `git stash create` makes a commit object of them without
-changing the files, what is staged or the stash list.
+changing the files, what is staged or the stash list. New files that are not
+added yet (not ignored ones) count with their contents too, through an index
+of AgentHaven's own: up to 200 files per branch, 512 KB each and 4 MB in all;
+beyond that a new file counts by its name only.
 
 For every pair of branches it reports the strongest of:
 
@@ -219,8 +237,9 @@ The symbols come from a small outline of each changed file: declarations are
 recognised line by line and a body ends where the indentation says so. It
 knows JavaScript and TypeScript, Python, Go, Rust, Ruby, Java, Kotlin, C#,
 Swift, PHP and Scala. For other languages the forecast works on files and
-trial merges only. Per branch the first 60 changed source files are outlined;
-a larger change is compared by file beyond that.
+trial merges only. Per branch the first 60 changed source files are outlined,
+each up to 512 KB and 2,000 declarations; a larger change is compared by file
+beyond that.
 
 ## What it does not do
 
