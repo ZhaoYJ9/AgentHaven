@@ -45,18 +45,24 @@ const foldCase = (s, ci = CASE_INSENSITIVE_FS) => (ci ? s.toLowerCase() : s);
 const ABSOLUTE_RE = /^(?:\/|[A-Za-z]:\/)/;
 // An absolute path inside one of `roots` (the repository, a task worktree)
 // becomes the path relative to that root, which is how the board names files.
-const relFile = (file, roots = [], ci = CASE_INSENSITIVE_FS) => {
+// The path of absolute `file` relative to absolute `root`, or null when it is not inside.
+const relInside = (file, root, ci = CASE_INSENSITIVE_FS) => {
   const n = normFile(file);
-  if (!ABSOLUTE_RE.test(`${n}/`)) return n;
-  // Drive letters never differ by case, whatever the file system.
-  const fold = (s) => foldCase(s, ci || /^[A-Za-z]:/.test(s));
+  const r = root ? normFile(root) || (/^[\\/]/.test(String(root).trim()) ? '/' : '') : '';
+  if (!r || !ABSOLUTE_RE.test(`${n}/`) || !ABSOLUTE_RE.test(`${r}/`)) return null;
+  // Lower-casing may change a string's length for a few letters; compare exactly then.
+  const sameLength = n.toLowerCase().length === n.length && r.toLowerCase().length === r.length;
+  const fold = (s) => foldCase(s, ci && sameLength);
+  if (fold(n) === fold(r)) return '';
+  const base = r.endsWith('/') ? r : `${r}/`; // "/" and "C:/" keep their slash
+  return fold(n).startsWith(fold(base)) ? n.slice(base.length) : null;
+};
+const relFile = (file, roots = [], ci = CASE_INSENSITIVE_FS) => {
   for (const root of roots) {
-    const r = root ? normFile(root) : '';
-    if (!r || !ABSOLUTE_RE.test(`${r}/`)) continue;
-    if (fold(n) === fold(r)) return '';
-    if (fold(n).startsWith(`${fold(r)}/`)) return n.slice(r.length + 1);
+    const rel = relInside(file, root, ci);
+    if (rel !== null) return rel;
   }
-  return n;
+  return normFile(file);
 };
 // A file name with a line break or another control character is never a real
 // claim; it is a way to draw headings into WORKBOARD.md.
@@ -1347,4 +1353,4 @@ class Store {
 require('./guard').install(Store);
 
 module.exports = { ESCALATE_AT, Store, ConflictError, ValidationError, NotFoundError, STATUSES, ACTIVE, AGENT_KINDS, defaultDataDir, overlaps, normFile };
-Object.assign(module.exports, { relFile, foldCase, isReservedKey, LEASE_MS });
+Object.assign(module.exports, { relFile, relInside, foldCase, isReservedKey, LEASE_MS });

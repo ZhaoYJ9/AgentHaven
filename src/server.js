@@ -8,7 +8,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { Store, defaultDataDir } = require('./store');
+const { Store, defaultDataDir, isReservedKey } = require('./store');
 const workboard = require('./workboard');
 const dreams = require('./dream');
 const checks = require('./checks');
@@ -212,6 +212,7 @@ function createServer({ store, dataDir, human = 'you', onError = () => {}, dream
       try { s = pick(url.searchParams); } catch (err) { return send(400, { error: err.message }); }
       const header = req.headers['x-agenthaven-agent'];
       if (header !== undefined && !AGENT_RE.test(header)) return send(400, { error: 'X-AgentHaven-Agent may use letters, digits, . _ - @' });
+      if (header !== undefined && isReservedKey(header)) return send(400, { error: `X-AgentHaven-Agent "${header}" is a reserved word; pick another name` });
       const ctx = { s, actor: header || human, asAgent: header !== undefined };
       if (url.pathname === '/api/stream' && req.method === 'GET') return stream(req, res, s);
       if (url.pathname === '/api/stream') return send(405, { error: `${req.method} is not allowed on /api/stream; use GET` }, 'application/json', { Allow: 'GET' });

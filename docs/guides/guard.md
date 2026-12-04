@@ -144,3 +144,41 @@ These are detection heuristics, not format validators: a real credential whose
 shape differs from the table may slip through, and a long random identifier
 that happens to share a prefix may be redacted. Guard is a safety net, not a
 replacement for keeping secrets out of shared memory in the first place.
+
+## Disguised text: what Guard sees through, and what it does not
+
+A token or an instruction can be written so that a reader, a shell or a model
+still understands it while a pattern does not match. Guard therefore runs the
+same rules a second time on a shadow copy of the text in which these disguises
+are undone, and maps a match back to the stretch of the real text it came from:
+
+| Disguise | Example in words | Seen through |
+|---|---|---|
+| Compatibility letters (Unicode NFKC) | a token typed in fullwidth letters, ligatures, superscripts | yes |
+| Zero-width and invisible characters | zero-width space or joiner, soft hyphen, word joiner, combining grapheme joiner in the middle of a token | yes |
+| Combining marks | an accent placed on one letter of a token or of "ignore" | yes |
+| Line continuation | a backslash at the end of a line, the token continuing on the next (indented) line | yes |
+
+The stored text keeps ordinary non-ASCII writing as it is (accents, emoji
+joiners, other scripts); only a matched secret is replaced. No rule was added
+for this: the shadow only widens what the existing rules see, so a new kind in
+`SECRET_RULES` is covered in its disguised forms too.
+
+**Not undone**, on purpose (decoding guesses would redact ordinary text and
+would still be easy to sidestep):
+
+- base64, hex and percent-encoding of a secret, HTML entities and `\u` escapes;
+- a plain space or a plain line break inside a token (without a backslash);
+- look-alike letters from another script (a Cyrillic letter in a Latin word),
+  reversed text, translations and synonyms of an instruction.
+
+## Which fields Guard inspects
+
+Every field that holds text an agent chose, also the short ones: task title,
+description, acceptance criteria, file names, skills, reviewer and assignee;
+comments, questions, answers, handoffs and review comments; note title, body and
+tags; message body and recipient; progress message and metric names; an agent's
+vendor, model, skills, description and status; subtasks of a split; the goal.
+A name that looks like a key or token is refused as an agent name. A file name
+with a line break or another control character is refused, and `WORKBOARD.md`
+prints file names and skills on one line, so they cannot draw a heading.

@@ -224,6 +224,81 @@ const INSTRUCTIONS = [
   'Finish with submit_for_review (or update_task status "done" when no review is needed), or handoff_task with what you did and what is next. Read comments on your task; answer with comment_task.',
 ].join(' ');
 
+// ---- input checks ----------------------------------------------------------------
+
+// A misspelt argument used to be dropped without a word ("sumary" → "summary is
+// required", or worse, a default taking its place). Unknown arguments are refused,
+// with the nearest valid name. The schemas above are the single source of truth.
+function distance(a, b) {
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    let prev = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const next = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = row[j];
+      row[j] = next;
+    }
+  }
+  return row[b.length];
+}
+
+function nearest(word, options) {
+  const w = String(word).toLowerCase().slice(0, 60);
+  let best = null;
+  for (const o of options) {
+    const x = w.replace(/[_-]/g, '');
+    const y = o.toLowerCase().replace(/[_-]/g, '');
+    // "cost" for "costUsd": the start of a longer name is closer than its edit distance says.
+    const d = x.length >= 3 && (y.startsWith(x) || x.startsWith(y)) ? 1 : distance(x, y);
+    if (d <= Math.max(2, Math.floor(o.length / 3)) && (!best || d < best.d)) best = { o, d };
+  }
+  return best ? best.o : null;
+}
+
+const invalid = (message) => Object.assign(new Error(message), { code: 'INVALID' });
+const show = (key) => JSON.stringify(String(key).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 60));
+
+function checkArguments(tool, args, schema = tool.inputSchema, where = '') {
+  if (args === undefined || args === null) return;
+  if (schema.type === 'array') {
+    if (Array.isArray(args) && schema.items) args.forEach((item, i) => checkArguments(tool, item, schema.items, `${where}[${i}]`));
+    return;
+  }
+  if (schema.type !== 'object' || !schema.properties) return;
+  if (typeof args !== 'object' || Array.isArray(args)) {
+    // Items that may also be plain text (split_task parts) are checked by the store.
+    if (where) return;
+    throw invalid(`arguments for ${tool.name} must be an object`);
+  }
+  if (schema.additionalProperties) return;
+  const known = Object.keys(schema.properties);
+  for (const key of Object.keys(args)) {
+    if (!Object.hasOwn(schema.properties, key)) {
+      const hint = nearest(key, known);
+      throw invalid(`unknown argument ${show(`${where ? `${where}.` : ''}${key}`)} for ${tool.name}${hint ? `; did you mean "${hint}"?` : '.'} Valid arguments: ${known.join(', ') || 'none'}`);
+    }
+    checkArguments(tool, args[key], schema.properties[key], `${where ? `${where}.` : ''}${key}`);
+  }
+}
+
+// A client names itself in `clientInfo.name`, and that name becomes the name on
+// the board, in WORKBOARD.md and in the instructions sent back to the model.
+// One line of plain text, no control or invisible characters, not a name with a
+// meaning of its own ("you" is the human, "agenthaven" the board itself).
+const NAME_MAX = 60;
+const RESERVED_NAMES = new Set(['you', 'agenthaven', 'everyone', 'humans', 'anyone', 'board', '__proto__', 'constructor', 'prototype']);
+function clientName(name) {
+  if (typeof name !== 'string') return 'agent';
+  const clean = name.normalize('NFKC').replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, ' ').replace(/["`<>|\\]/g, '').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX).trim();
+  if (!clean) return 'agent';
+  return RESERVED_NAMES.has(clean.toLowerCase()) ? `agent-${clean.toLowerCase().replace(/_/g, '')}` : clean;
+}
+
+// Tool texts name the default lease; a workspace with another lease says its own.
+const leaseWords = (ms) => { const m = Math.round(ms / 6000) / 10; const n = m >= 1 ? Math.round(m) : m; return `${n} minute${n === 1 ? '' : 's'}`; };
+const withLease = (text, store) => (store.leaseMs ? text.replaceAll('30 minutes', leaseWords(store.leaseMs)) : text);
+
 // Results go back as compact JSON text (no indentation: fewer tokens) and, for
 // clients on 2025-06-18 or later, also as structuredContent.
 const STRUCTURED_SINCE = '2025-06-18';
@@ -276,35 +351,40 @@ function createHandler({
     const fail = (code, message) => ({ jsonrpc: '2.0', id: msg.id ?? null, error: { code, message } });
     if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return fail(-32600, 'Invalid Request');
     const isNotification = msg.id === undefined;
+    // JSON-RPC: a notification never gets a response. A request method sent
+    // without an id (tools/call, say) is not run either: nobody could see its result.
+    if (isNotification) return null;
     switch (msg.method) {
       case 'initialize': {
         const requested = msg.params?.protocolVersion;
         protocol = PROTOCOL_VERSIONS.includes(requested) ? requested : PROTOCOL_VERSIONS[0];
-        const client = msg.params?.clientInfo || {};
+        const info = msg.params?.clientInfo;
+        const client = info && typeof info === 'object' ? { name: clientName(info.name), version: typeof info.version === 'string' ? clientName(info.version).slice(0, 30) : undefined } : { name: 'agent' };
         try {
-          actor = store.claimIdentity({ name: actor || client.name || 'agent', session, cwd });
+          actor = store.claimIdentity({ name: actor || client.name, session, cwd });
           claimed = true;
           const known = store.read().agents[actor];
           if (!known || !known.vendor) store.registerAgent({ actor, vendor: vendorOf(`${client.name} ${actor}`), model: known?.model, kind: known?.kind || 'llm', description: client.version ? `${client.name} ${client.version}` : undefined });
           lastBeat = Date.now();
-        } catch { actor ||= client.name || 'agent'; /* presence is best effort */ }
+        } catch { actor ||= client.name; /* presence is best effort */ }
         roleProfiles();
         return reply({
           protocolVersion: protocol,
           capabilities: { tools: { listChanged: true }, prompts: {} },
           serverInfo: { name: 'agenthaven', title: 'AgentHaven', version: pkg.version },
-          instructions: `${INSTRUCTIONS} You appear on the board as "${actor}".`,
+          instructions: `${withLease(INSTRUCTIONS, store)} You appear on the board as "${actor}".`,
         });
       }
       case 'ping': return reply({});
       case 'tools/list':
-        return reply({ tools: visible().map(({ name, description, inputSchema }) => ({ name, description, inputSchema, annotations: annotationsOf(name) })) });
+        return reply({ tools: visible().map(({ name, description, inputSchema }) => ({ name, description: withLease(description, store), inputSchema, annotations: annotationsOf(name) })) });
       case 'tools/call': {
         // Every known tool can be called, also one outside the visible profiles.
         const tool = TOOLS.find((t) => t.name === msg.params?.name);
         if (!tool) return fail(-32602, `Unknown tool: ${msg.params?.name}`);
         try {
-          const args = msg.params.arguments || {};
+          const args = msg.params.arguments ?? {};
+          checkArguments(tool, args);
           const result = tool.name === 'enable_tools' ? enableTools(args.profiles) : tool.run(store, args, actor || 'agent');
           if (tool.name !== 'heartbeat') beat();
           const out = { content: [{ type: 'text', text: JSON.stringify(result) }] };
@@ -357,3 +437,4 @@ function serve({ input = process.stdin, output = process.stdout, ...opts } = {})
 }
 
 module.exports = { createHandler, serve, TOOLS, PROFILES, parseProfiles, annotationsOf, vendorOf };
+Object.assign(module.exports, { checkArguments, clientName });

@@ -46,7 +46,7 @@ const workspace = flag('workspace', process.env.AGENTHAVEN_WORKSPACE || 'default
 // at the process boundary also covers async paths (serve, hook, run-checks)
 // without reindenting the whole command switch below. Set AGENTHAVEN_DEBUG=1
 // to see the stack of a fixable error too.
-const EXPECTED_ERROR_CODES = new Set(['INVALID', 'NOT_FOUND', 'CONFLICT']);
+const EXPECTED_ERROR_CODES = new Set(['INVALID', 'NOT_FOUND', 'CONFLICT', 'DAMAGED']);
 const report = (err) => {
   if (err instanceof Error && EXPECTED_ERROR_CODES.has(err.code) && process.env.AGENTHAVEN_DEBUG !== '1') fail(err.message);
   console.error(err instanceof Error ? err.stack : err);

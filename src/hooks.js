@@ -11,16 +11,15 @@
 // - stop: before the agent ends its turn holding a task it has gone quiet on,
 //   asks it once to report progress or hand the task off.
 const path = require('node:path');
-const { ACTIVE, overlaps, normFile } = require('./store');
+const { ACTIVE, overlaps, normFile, relInside, foldCase } = require('./store');
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const NUDGE_WHEN_LEASE_BELOW_MS = 20 * 60000;
 
-const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
-const inside = (child, parent) => {
-  const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-};
+// Paths are compared the way the store compares claims: one normal form, and
+// without regard to case where the file system has none (Windows, macOS).
+const samePath = (a, b) => foldCase(normFile(a)) === foldCase(normFile(b));
+const inside = (child, parent) => relInside(path.resolve(child), path.resolve(parent)) !== null;
 const related = (a, b) => Boolean(a && b) && (samePath(path.resolve(a), path.resolve(b)) || inside(a, b) || inside(b, a));
 
 // Which board names are "me" for this editor session. The MCP plugin records
@@ -45,8 +44,11 @@ function boardPath(store, file, { cwd, projectDir }) {
   if (repo?.path) roots.push(repo.path);
   if (projectDir) roots.push(projectDir);
   if (cwd) roots.push(cwd);
-  const root = roots.find((r) => inside(abs, path.resolve(r)));
-  return root ? normFile(path.relative(path.resolve(root), abs)) : null;
+  for (const r of roots) {
+    const rel = relInside(abs, path.resolve(r));
+    if (rel !== null) return rel;
+  }
+  return null;
 }
 
 function preToolUse(store, input = {}, { agent = 'claude-code', projectDir } = {}) {
