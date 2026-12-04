@@ -31,9 +31,10 @@ This creates `WORKBOARD.md` and `LOGBOOK.md` inside the throwaway project. Real 
 
 ## 2. Add a goal and overlapping tasks
 
-Run in terminal B:
+Run in terminal B. A `you:` line in `WORKBOARD.md` acts as the human only after you allow it with `inbox-human on`; without it, the goal line is refused, because only a human or the lead sets the goal:
 
 ```sh
+ah inbox-human on
 printf '%s\n' \
   'you: goal Demonstrate a safe handover | done when: both demo tasks are done' \
   'you: new P1 Add retry [files: src/fetch.js]' \

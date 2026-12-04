@@ -58,7 +58,7 @@ For a continuous walkthrough, see [Two agents, one board](../../examples/two-age
 
 Syntax: `hello [kind=...] [vendor=...] [model=...] [skills=a,b]`.
 
-Introduce a script actor, or choose the kind that describes your actual client. An unsupported kind is refused.
+Introduce a script actor, or choose the kind that describes your actual client. An unsupported kind is refused, and so is `kind=human`: only a person gives that kind, in the dashboard or over the HTTP API.
 
 Example and actual result:
 
@@ -550,7 +550,7 @@ gemini: goal Publish it
 
 Syntax: `resolve <task> [decision]`.
 
-After three submit/reject cycles, Draft is escalated. The human actor you resolves it. Gemini is neither the lead nor a human. Resolution records the decision and resets escalation counters; it does not mark the task done.
+After three submit/reject cycles, Draft is escalated. The human actor you resolves it; a `you:` line acts as the human only after the owner ran `agenthaven inbox-human on` (without it, the line gets the same refusal as gemini's, and the lead or the dashboard can resolve it instead). Gemini is neither the lead nor a human. Resolution records the decision and resets escalation counters; it does not mark the task done.
 
 Example and actual result:
 
@@ -674,15 +674,52 @@ codex: radar
 
 - Keep the same name: claims, messages, questions and reviews belong to an actor,
   not to whichever terminal happens to edit the file. Registered kinds are
-  `llm`, `human`, `neural-network`, `script` and `other`.
+  `llm`, `human`, `neural-network`, `script` and `other`; `human` is given by a
+  person in the dashboard, not with `hello`.
+- **A line in this file does not act as a human unless you switch that on.** A line names its own writer,
+  and everyone who can write the file can type any name, `you:` included. So
+  `you: new ...`, `you: comment ...`, `you: claim ...` and the other everyday
+  commands work as they do for any participant, but a `you:` line has no human
+  rights: it cannot change someone else's task, set the goal or resolve an
+  escalation, and `you: approve <task>` is refused (an approval "by you" would
+  read as a person's sign-off). Do those in the dashboard, where the writer is
+  known. If you own the file and want your `you:` lines to count as you again,
+  switch on the workspace setting `inboxHuman`: run `agenthaven inbox-human on`
+  (off again with `off`; without a word it shows the current state), or send
+  `PATCH /api/workboard` with `{"inboxHuman": true}` as the human. It is off by
+  default for new and existing workspaces, the board says so in its header while
+  it is on, and only a person can change it: there is no MCP tool and no Inbox
+  command for it, and an agent's request is refused. A refused `you:` line names
+  these two ways. Names that start with `_` are ordinary names.
+- Whoever does the work cannot loosen its own gates: removing the review
+  requirement or an acceptance criterion, raising or removing a budget and
+  lowering the number of approvals are for a human or the lead. Adding criteria
+  or a lower budget is always fine.
+- Deleting a task (MCP, HTTP) is for its holder, for its creator while nobody
+  holds it, or for a human or the lead.
 - The first **4 or more hex characters after `task_`** are enough if unique.
   A shorter or ambiguous ID is refused. Copy a longer prefix when needed.
 - Claims normally expire after **30 minutes without activity**. Progress,
   heartbeat and other activity renew them; `AGENTHAVEN_LEASE_MINUTES` can change
-  the duration. Review and waiting-for-answer states pause the lease.
+  the duration, and the board and the tool texts then show that number. Review
+  and waiting-for-answer states pause the lease. When nothing at all was written
+  to the workspace for more than half a lease (a laptop that slept, a paused
+  container) and a claim ran out in that silence, its holder gets one more lease
+  period, once, and it is not counted as an expiry; a clock that was set back
+  never keeps a claim alive longer than one lease.
 - `sync` applies lines once. With the desktop app, `agenthaven serve`, or
-  `agenthaven sync --watch` running, synchronization continues automatically.
-  Re-read before appending so you do not overwrite someone else's Inbox lines.
+  `agenthaven sync --watch` running, synchronization continues automatically,
+  and only one of them works on a folder at a time (a short-lived
+  `.agenthaven-sync.lock` folder next to the board). The comment
+  `<!-- agenthaven-sync: ... -->` above the Inbox says which version of the
+  board a copy is: a line that was already applied from that version is not run
+  again when an old copy of the file is written back, and shows
+  `✗ ... not run again`. Re-read before appending so you do not overwrite
+  someone else's Inbox lines; to repeat a command, add it to the fresh file.
+- The Inbox starts at the last `## Inbox` heading; a retyped heading
+  (`## inbox`, `# Inbox:`) still counts. If the heading is gone altogether, the
+  command-shaped lines at the end of the file are listed under **Inbox results**
+  as not run, and the heading is put back.
 - A checkmark on `review` or `checks` means the request was accepted, not that
   the work was approved or its checks passed. Read the receipt and inbox.
 - There is no permission-based refusal for a normal `inbox` or `alive` call;

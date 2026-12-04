@@ -28,17 +28,54 @@ const minutes = (env, fallback) => {
 const LEASE_MS = minutes(process.env.AGENTHAVEN_LEASE_MINUTES, 30) * 60000;
 const ONLINE_MS = 2 * 60000;
 const IDLE_MS = 15 * 60000;
+const CLOCK_SLACK_MS = 60000; // two processes on one computer never disagree about the time by this much
 
-// Paths are compared in one normal form: forward slashes, no `./`, `//` or `a/../`.
+// Paths are compared in one normal form: forward slashes, no `./`, `//` or `a/../`,
+// no trailing slash, Unicode NFC (macOS hands out decomposed names).
 const normFile = (f) => {
-  const s = String(f).trim().replace(/\\/g, '/');
+  const s = String(f).trim().normalize('NFC').replace(/\\/g, '/');
   if (!s) return '';
   const n = path.posix.normalize(s).replace(/^\.\/+/, '').replace(/\/+$/, '');
   return n === '.' ? '' : n;
 };
-const normFiles = (files) => (Array.isArray(files) ? [...new Set(files.map(normFile).filter(Boolean))].slice(0, LIMITS.files) : []);
+// Windows and macOS file systems ignore case by default: `src/Api.js` and
+// `src/api.js` are one file there, so claims on them must collide.
+const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
+const foldCase = (s, ci = CASE_INSENSITIVE_FS) => (ci ? s.toLowerCase() : s);
+const ABSOLUTE_RE = /^(?:\/|[A-Za-z]:\/)/;
+// An absolute path inside one of `roots` (the repository, a task worktree)
+// becomes the path relative to that root, which is how the board names files.
+// The path of absolute `file` relative to absolute `root`, or null when it is not inside.
+const relInside = (file, root, ci = CASE_INSENSITIVE_FS) => {
+  const n = normFile(file);
+  const r = root ? normFile(root) || (/^[\\/]/.test(String(root).trim()) ? '/' : '') : '';
+  if (!r || !ABSOLUTE_RE.test(`${n}/`) || !ABSOLUTE_RE.test(`${r}/`)) return null;
+  // Lower-casing may change a string's length for a few letters; compare exactly then.
+  const sameLength = n.toLowerCase().length === n.length && r.toLowerCase().length === r.length;
+  const fold = (s) => foldCase(s, ci && sameLength);
+  if (fold(n) === fold(r)) return '';
+  const base = r.endsWith('/') ? r : `${r}/`; // "/" and "C:/" keep their slash
+  return fold(n).startsWith(fold(base)) ? n.slice(base.length) : null;
+};
+const relFile = (file, roots = [], ci = CASE_INSENSITIVE_FS) => {
+  for (const root of roots) {
+    const rel = relInside(file, root, ci);
+    if (rel !== null) return rel;
+  }
+  return normFile(file);
+};
+// A file name with a line break or another control character is never a real
+// claim; it is a way to draw headings into WORKBOARD.md.
+const assertPlainPath = (f) => {
+  if (/[\u0000-\u001f\u007f\u2028\u2029]/.test(String(f).trim())) throw new ValidationError('file names cannot contain line breaks or control characters');
+  return f;
+};
+const normFiles = (files, roots = []) => (Array.isArray(files) ? [...new Set(files.map((f) => relFile(assertPlainPath(f), roots)).filter(Boolean))].slice(0, LIMITS.files) : []);
 // Paths overlap when equal or when one is a directory prefix of the other.
-const overlaps = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+const overlaps = (a, b, ci = CASE_INSENSITIVE_FS) => {
+  const x = foldCase(a, ci); const y = foldCase(b, ci);
+  return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
+};
 const normWords = (list, max) => (Array.isArray(list) ? [...new Set(list.map((s) => String(s).trim().toLowerCase()).filter(Boolean))].slice(0, max) : []);
 
 class ConflictError extends Error {
@@ -77,9 +114,20 @@ function defaultDataDir() {
   return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'agenthaven');
 }
 
+// Names that become object keys (agents, metrics). `__proto__` and friends
+// would reach Object.prototype through a plain object, so they are never names.
+// Settings only a person changes: the lead and other agents never do, through any door.
+const HUMAN_SETTINGS = ['inboxHuman', 'dod', 'staleHours', 'archiveDays', 'webhooks', 'templates', 'landing'];
+const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const NAME_FIELDS = new Set(['actor', 'agent', 'name', 'assignee', 'reviewer', 'to']);
+const isReservedKey = (key) => RESERVED_KEYS.has(String(key).trim());
+// A map that user-chosen keys cannot use to reach Object.prototype.
+const safeMap = (value) => Object.assign(Object.create(null), value && typeof value === 'object' && !Array.isArray(value) ? value : {});
+
 function requireText(value, field, max = 10000) {
   if (typeof value !== 'string' || !value.trim()) throw new ValidationError(`${field} is required`);
   if (value.length > max) throw new ValidationError(`${field} is too long (max ${max})`);
+  if (NAME_FIELDS.has(field) && isReservedKey(value)) throw new ValidationError(`${field} "${value.trim()}" is a reserved word; pick another name`);
   return value.trim();
 }
 
@@ -142,7 +190,7 @@ function upgradeTask(t) {
   t.progress ??= null;
   t.usage ||= { tokens: 0, costUsd: 0 };
   t.budget ??= null;
-  t.metrics ||= {};
+  t.metrics = safeMap(t.metrics);
   t.comments ||= [];
   t.handoffs ||= [];
   t.leaseUntil ??= null;
@@ -173,14 +221,23 @@ class Store {
   // of different agents, the workboard sync) can share one workspace file.
   read() {
     let data;
-    try {
-      data = JSON.parse(fs.readFileSync(this.file, 'utf8').replace(/^﻿/, ''));
-    } catch (err) {
-      if (err.code !== 'ENOENT') throw err;
-      data = {};
+    let raw = null;
+    try { raw = fs.readFileSync(this.file, 'utf8'); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    if (raw === null) data = {};
+    else {
+      try { data = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch (err) { throw this.damaged(err.message); }
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw this.damaged('it does not hold a workspace object');
+      for (const key of ['tasks', 'notes', 'log', 'messages']) {
+        if (data[key] !== undefined && data[key] !== null && !Array.isArray(data[key])) throw this.damaged(`"${key}" is not a list`);
+      }
     }
+    // Per-read context, not written to disk: the injectable clock, and whether
+    // this read serves a WORKBOARD.md line (which never acts as a human).
+    Object.defineProperty(data, 'ctx', { value: { now: this.now, fileLine: Boolean(this.fileLine) }, enumerable: false });
     data.schema = SCHEMA;
-    data.tasks ||= []; data.notes ||= []; data.log ||= []; data.agents ||= {}; data.settings ||= {}; data.messages ||= [];
+    data.tasks ||= []; data.notes ||= []; data.log ||= []; data.settings ||= {}; data.messages ||= [];
+    if (typeof data.settings !== 'object' || Array.isArray(data.settings)) data.settings = {};
+    data.agents = safeMap(data.agents);
     data.msgSeq ??= 0;
     data.seq ??= data.log.length;
     data.log.forEach((e, i) => { e.seq ??= i + 1; });
@@ -188,10 +245,50 @@ class Store {
     return data;
   }
 
+  // The error for a workspace file that cannot be read as a workspace. Nothing
+  // is overwritten: the damaged file and the backup stay as they are.
+  damaged(why) {
+    const bak = `${this.file}.bak`;
+    let backup = `No backup was found at ${bak}.`;
+    try {
+      const d = JSON.parse(fs.readFileSync(bak, 'utf8').replace(/^\uFEFF/, ''));
+      if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('not a workspace');
+      backup = `The backup ${bak} is readable (${Array.isArray(d.tasks) ? d.tasks.length : 0} task(s), saved ${fs.statSync(bak).mtime.toISOString()}). `
+        + `To restore: stop AgentHaven, keep a copy of the damaged file, then copy ${bak} over ${this.file}.`;
+    } catch (err) {
+      if (err.code !== 'ENOENT') backup = `The backup ${bak} cannot be read either (${err.message}).`;
+    }
+    const error = new Error(`The workspace file ${this.file} is damaged (${why}). AgentHaven did not change it. ${backup}`);
+    error.name = 'DamagedWorkspaceError';
+    error.code = 'DAMAGED';
+    error.file = this.file;
+    error.backup = bak;
+    return error;
+  }
+
   write(data) {
     const tmp = `${this.file}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+    this.rotateBackup();
     fs.renameSync(tmp, this.file);
+  }
+
+  // Keeps the previous version as `<workspace>.json.bak`. A write only happens
+  // after the current file was read successfully, so the backup is always a file
+  // that parsed. Writes replace the file by rename, so a hard link is enough
+  // (no copy of a large file on every write); file systems without links copy.
+  rotateBackup() {
+    const bak = `${this.file}.bak`;
+    const next = `${bak}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
+    try {
+      try { fs.linkSync(this.file, next); } catch (err) {
+        if (err.code === 'ENOENT') return;
+        fs.copyFileSync(this.file, next);
+      }
+      fs.renameSync(next, bak);
+    } catch { /* a backup is best effort: never block the write itself */
+      try { fs.rmSync(next, { force: true }); } catch { /* nothing to clean */ }
+    }
   }
 
   withLock(fn) {
@@ -207,14 +304,33 @@ class Store {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
       }
     }
+    const mine = Store.stamp(lock);
     try {
+      const before = Store.stamp(this.file);
       const data = this.read();
       this.reap(data);
       const result = fn(data);
+      data.clock = this.now(); // time of the last write: shows a computer that slept or a clock that moved
+      // A write that ran longer than the stale-lock limit can find that another
+      // process broke the lock and wrote in the meantime. Writing now would undo
+      // that write, so this one is given up instead.
+      if (Store.stamp(this.file) !== before || Store.stamp(lock) !== mine) throw new Error('workspace is busy, try again (another process wrote while this change was being made; nothing was saved)');
       this.write(data);
       return result;
     } finally {
-      fs.rmdirSync(lock);
+      // Remove the lock only while it is still the one this process made.
+      if (Store.stamp(lock) === mine) fs.rmdirSync(lock);
+    }
+  }
+
+  // Identity of a file or folder as it is on disk now: changes when it is replaced or written.
+  static stamp(file) {
+    try {
+      const s = fs.statSync(file, { bigint: true });
+      return `${s.ino}:${s.mtimeNs}:${s.birthtimeNs}:${s.size}`;
+    } catch (err) {
+      if (err.code === 'ENOENT') return null;
+      throw err;
     }
   }
 
@@ -226,9 +342,16 @@ class Store {
 
   // ---- presence and leases ------------------------------------------------
 
+  // The store's clock (injectable for tests) as seen from static helpers.
+  static clock(data) {
+    return (data.ctx?.now || Date.now)();
+  }
+
   static seen(data, actor) {
-    const agent = data.agents[actor] ||= { name: actor, kind: actor === 'you' ? 'human' : 'llm', firstSeen: now() };
-    agent.lastSeen = now();
+    if (isReservedKey(actor)) throw new ValidationError(`"${actor}" is a reserved word; pick another name`);
+    const at = new Date(Store.clock(data)).toISOString();
+    const agent = data.agents[actor] ||= { name: actor, kind: actor === 'you' ? 'human' : 'llm', firstSeen: at };
+    agent.lastSeen = at;
     return agent;
   }
 
@@ -236,46 +359,74 @@ class Store {
     task.leaseUntil = task.status === 'doing' && task.assignee
       ? new Date(this.now() + this.leaseMs).toISOString()
       : null;
+    delete task.leaseGrace; // a renewal by the holder: the next silence may be forgiven again
   }
 
   // Returns tasks whose agent went quiet past the lease to the board.
+  //
+  // Leases are wall-clock times, and the wall clock is not always honest: a
+  // laptop sleeps, a container is paused, someone sets the time. So:
+  // - clock moved back: a lease can never run further ahead than one lease
+  //   period, so it is shortened to that instead of staying valid for a day;
+  // - nobody wrote to the workspace for more than half a lease (and at least a
+  //   minute) and a lease ran
+  //   out in that silence: that looks the same as a computer that slept, so the
+  //   holder gets one more lease period (once) and it is not counted as an expiry.
   reap(data) {
-  const t0 = this.now();
+    const t0 = this.now();
+    const iso = (ms) => new Date(ms).toISOString();
+    const last = Number.isFinite(data.clock) ? data.clock : null;
+    const movedBack = last !== null && t0 < last - CLOCK_SLACK_MS;
+    const silent = last !== null && t0 - last > Math.max(this.leaseMs / 2, CLOCK_SLACK_MS);
 
-  for (const task of data.tasks) {
-    if (task.status !== 'doing' || !task.assignee || !task.leaseUntil || Date.parse(task.leaseUntil) > t0) continue;
+    for (const task of data.tasks) {
+      if (task.status !== 'doing' || !task.assignee || !task.leaseUntil) continue;
+      if (movedBack && Date.parse(task.leaseUntil) > t0 + this.leaseMs) {
+        task.leaseUntil = iso(t0 + this.leaseMs);
+        Store.log(data, 'agenthaven', 'task.lease_adjusted', task.id, { holder: task.assignee, why: 'the clock moved back' });
+        continue;
+      }
+      if (Date.parse(task.leaseUntil) > t0) continue;
 
-    const from = task.assignee;
+      const from = task.assignee;
+      if (silent && task.leaseGrace !== task.leaseUntil) {
+        task.leaseUntil = iso(t0 + this.leaseMs);
+        task.leaseGrace = task.leaseUntil; // once per silence: any renewal by the holder changes leaseUntil
+        Store.log(data, 'agenthaven', 'task.lease_grace', task.id, { holder: from, why: 'nothing was written to the workspace for a while (sleep or clock change?)' });
+        continue;
+      }
 
-    task.handoffs.push({
-      at: new Date(this.now()).toISOString(),
-      from,
-      to: null,
-      summary: `Lease expired: no sign of life from ${from} for ${Math.round(this.leaseMs / 60000)} min. Back on the board.`,
-      nextSteps: '',
-      auto: true
-    });
+      task.handoffs.push({
+        at: iso(t0),
+        from,
+        to: null,
+        summary: `Lease expired: no sign of life from ${from} for ${Math.round(this.leaseMs / 60000)} min. Back on the board.`,
+        nextSteps: '',
+        auto: true
+      });
 
-    Object.assign(task, {
-      assignee: null,
-      status: 'todo',
-      leaseUntil: null,
-      updatedAt: new Date(this.now()).toISOString(),
-      lastActor: 'agenthaven',
-      version: task.version + 1
-    });
+      Object.assign(task, {
+        assignee: null,
+        status: 'todo',
+        leaseUntil: null,
+        updatedAt: iso(t0),
+        lastActor: 'agenthaven',
+        version: task.version + 1
+      });
+      delete task.leaseGrace;
 
-    Store.log(data, 'agenthaven', 'task.lease_expired', task.id, { from });
-    task.counters.expiries += 1;
+      Store.log(data, 'agenthaven', 'task.lease_expired', task.id, { from });
+      task.counters.expiries += 1;
 
-    if (task.counters.expiries >= ESCALATE_AT) {
-      Store.escalate(data, task, `claims expired ${task.counters.expiries} times: the task is probably too big or unclear (split it or clarify it)`);
+      if (task.counters.expiries >= ESCALATE_AT) {
+        Store.escalate(data, task, `claims expired ${task.counters.expiries} times: the task is probably too big or unclear (split it or clarify it)`);
+      }
     }
   }
-}
 
   hasExpired(data) {
     const t0 = this.now();
+    if (Number.isFinite(data.clock) && t0 < data.clock - CLOCK_SLACK_MS && data.tasks.some((t) => t.status === 'doing' && t.leaseUntil && Date.parse(t.leaseUntil) > t0 + this.leaseMs)) return true;
     return data.tasks.some((t) => t.status === 'doing' && t.assignee && t.leaseUntil && Date.parse(t.leaseUntil) <= t0);
   }
 
@@ -301,11 +452,20 @@ class Store {
 
   // ---- agents ---------------------------------------------------------------
 
-  registerAgent({ actor, kind, vendor, model, skills, description }) {
-    actor = requireText(actor, 'actor', 100);
+  // An agent describes itself. Only a human may describe someone else (`agent`),
+  // and only a human may give the kind "human": that kind carries a person's rights.
+  registerAgent({ actor, agent: target, kind, vendor, model, skills, description }) {
+    const by = requireText(actor, 'actor', 100);
+    actor = target === undefined || target === null || target === '' ? by : requireText(target, 'agent', 100);
     if (kind !== undefined && !AGENT_KINDS.includes(kind)) throw new ValidationError(`kind must be one of ${AGENT_KINDS.join(', ')}`);
     return this.withLock((data) => {
+      const human = Store.isHuman(data, by);
+      if (actor !== by && !human) throw new ConflictError('only a human describes another agent; describe yourself');
+      if (kind === 'human' && !human && actor !== 'you' && data.agents[actor]?.kind !== 'human') {
+        throw new ConflictError('only a human can give the kind "human": a person does that in the dashboard or over the HTTP API (POST /api/agents with "agent" and "kind")');
+      }
       const isNew = !data.agents[actor];
+      if (actor !== by) Store.seen(data, by);
       const agent = Store.seen(data, actor);
       if (kind !== undefined) agent.kind = kind;
       if (vendor !== undefined) agent.vendor = optionalText(vendor, 'vendor', 100);
@@ -325,7 +485,7 @@ class Store {
     name = requireText(name, 'name', 90);
     session = requireText(session, 'session', 100);
     return this.withLock((data) => {
-      const t0 = Date.now();
+      const t0 = this.now();
       for (let n = 1; n <= 99; n += 1) {
         const candidate = n === 1 ? name : `${name}#${n}`;
         const known = data.agents[candidate];
@@ -353,7 +513,7 @@ class Store {
 
   // Agents with a live session, for the editor hooks (which have no MCP session of their own).
   sessions() {
-    const t0 = Date.now();
+    const t0 = this.now();
     return Object.values(this.fresh().agents)
       .filter((a) => a.session && t0 - Date.parse(a.lastSeen || 0) < this.leaseMs)
       .map((a) => ({ name: a.name, base: a.base || a.name, cwd: a.cwd || null }));
@@ -361,7 +521,7 @@ class Store {
 
   listAgents() {
     const data = this.fresh();
-    const t0 = Date.now();
+    const t0 = this.now();
     return Object.values(data.agents).map(({ session, cwd, ...a }) => {
       const age = t0 - Date.parse(a.lastSeen || 0);
       const doing = data.tasks.filter((t) => t.assignee === a.name && ACTIVE.includes(t.status)).map((t) => ({ id: t.id, title: t.title, status: t.status }));
@@ -370,6 +530,11 @@ class Store {
   }
 
   // ---- tasks ----------------------------------------------------------------
+
+  // Folders an absolute file path may be given in: the repository and the task worktrees.
+  static roots(data) {
+    return [data.settings.repo?.path, ...data.tasks.map((t) => t.worktree?.path)].filter((r) => typeof r === 'string' && r);
+  }
 
   static findTask(data, id) {
     const task = data.tasks.find((t) => t.id === id);
@@ -411,7 +576,12 @@ class Store {
 
   // With checks configured, approval needs AgentHaven's own passing run on the submitted commit.
   static assertVerified(data, task) {
-    if (!data.settings.checks?.length || !task.submittedSha) return;
+    if (!data.settings.checks?.length) return;
+    if (!task.submittedSha) {
+      // With a repository there is always a commit to check; without one the checks have nothing to run on.
+      if (data.settings.repo?.path || task.worktree) throw new ConflictError('no commit was recorded for this work, so the checks cannot vouch for it: its agent submits it again with submit_for_review', task);
+      return;
+    }
     const r = (task.receipts || []).filter((x) => x.sha === task.submittedSha).pop();
     if (!r) throw new ConflictError(`the checks have not run on the submitted commit ${task.submittedSha.slice(0, 10)}: run_checks first`, task);
     if (r.status === 'running') throw new ConflictError('the checks are still running; approve when they pass', task);
@@ -419,7 +589,15 @@ class Store {
     if (r.dirty) throw new ConflictError('the checks ran with uncommitted changes in the worktree; commit, submit again and let them run on the commit', task);
   }
 
+  // A line in WORKBOARD.md names its writer itself and anyone who can write the
+  // file can write any name, so such a line never carries a human's rights.
   static isHuman(data, actor) {
+    if (data.ctx?.fileLine) return false;
+    return Store.isHumanName(data, actor);
+  }
+
+  // Whether the name belongs to a person, wherever the request came from.
+  static isHumanName(data, actor) {
     return actor === 'you' || data.agents[actor]?.kind === 'human';
   }
 
@@ -436,7 +614,7 @@ class Store {
 
   static leadOnline(data) {
     const lead = data.settings.lead && data.agents[data.settings.lead];
-    return Boolean(lead && Date.now() - Date.parse(lead.lastSeen || 0) < IDLE_MS);
+    return Boolean(lead && Store.clock(data) - Date.parse(lead.lastSeen || 0) < IDLE_MS);
   }
 
   // ---- messages ---------------------------------------------------------------
@@ -569,6 +747,20 @@ class Store {
     });
   }
 
+  // Whether "you:" lines in WORKBOARD.md act as the human. Off unless a person
+  // switches it on (dashboard/HTTP as the human, or the CLI): everyone who can
+  // write the file can type "you:", so this is the owner's call, never an agent's.
+  setInboxHuman({ actor, on }) {
+    actor = requireText(actor, 'actor', 100);
+    if (typeof on !== 'boolean') throw new ValidationError('inboxHuman must be true or false');
+    return this.withLock((data) => {
+      if (!Store.isHuman(data, actor)) throw new ConflictError('only a human decides whether "you:" lines in WORKBOARD.md act as the human');
+      data.settings.inboxHuman = on;
+      Store.log(data, actor, 'settings.updated', this.workspace, `inboxHuman=${on}`);
+      return { inboxHuman: on };
+    });
+  }
+
   setGoal({ actor, text, doneWhen }) {
     actor = requireText(actor, 'actor', 100);
     return this.withLock((data) => {
@@ -641,7 +833,7 @@ class Store {
       .filter((x) => x.score > 1).sort((a, b) => b.score - a.score).slice(0, 5).map(({ n }) => ({ id: n.id, title: n.title, body: n.body.slice(0, 1500) }));
     const claims = data.tasks.filter((t) => t.id !== task.id && ACTIVE.includes(t.status) && t.assignee && t.files.some((f) => task.files.some((g) => overlaps(f, g))))
       .map((t) => ({ task: t.id, title: t.title, agent: t.assignee, files: t.files }));
-    const t0 = Date.now();
+    const t0 = this.now();
     const helpers = Object.values(data.agents).filter((a) => a.name !== actor && t0 - Date.parse(a.lastSeen || 0) < ONLINE_MS && (!task.skills.length || task.skills.some((sk) => (a.skills || []).includes(sk))))
       .map((a) => ({ name: a.name, vendor: a.vendor, skills: a.skills || [] }));
     return {
@@ -669,7 +861,7 @@ class Store {
         status: 'todo',
         priority: priorityOf(priority),
         assignee: null,
-        files: normFiles(files),
+        files: normFiles(files, Store.roots(data)),
         dependsOn: dependsOn === undefined ? [] : Store.checkDeps(data, id, dependsOn),
         skills: normWords(skills, LIMITS.skills),
         criteria: criteria === undefined ? [] : criteriaFrom(criteria),
@@ -711,7 +903,7 @@ class Store {
         applied.status = changes.status;
       }
       if (changes.assignee !== undefined) applied.assignee = changes.assignee === null || changes.assignee === '' ? null : requireText(changes.assignee, 'assignee', 100);
-      if (changes.files !== undefined) applied.files = normFiles(changes.files);
+      if (changes.files !== undefined) applied.files = normFiles(changes.files, Store.roots(data));
       if (changes.priority !== undefined) applied.priority = priorityOf(changes.priority);
       if (changes.dependsOn !== undefined) applied.dependsOn = Store.checkDeps(data, id, changes.dependsOn);
       if (changes.skills !== undefined) applied.skills = normWords(changes.skills, LIMITS.skills);
@@ -727,6 +919,7 @@ class Store {
       if (changes.blockedReason !== undefined) applied.blockedReason = optionalText(changes.blockedReason, 'blockedReason', 500) || null;
       if (!Object.keys(applied).length) throw new ValidationError('nothing to update');
       const next = { ...task, ...applied };
+      if (!Store.isAuthority(data, actor)) Store.assertGatesKept(task, applied, next);
       if (applied.status === 'done' && task.status !== 'done') Store.assertCanFinish(data, task, actor);
       if (ACTIVE.includes(next.status) && next.assignee) {
         if (next.status === 'doing' && Store.depsOpen(data, next).length) throw new ConflictError(`waiting on ${Store.depsOpen(data, next).map((d) => `"${d.title}"`).join(', ')}`, task);
@@ -741,8 +934,31 @@ class Store {
     });
   }
 
+  // The gates between a task and "done" (review, acceptance criteria, budget) are
+  // set by a human or the lead. Whoever does the work may make them stricter, never
+  // looser, and reaches review through submit_for_review (which records the verification).
+  static assertGatesKept(task, applied, next) {
+    const who = 'only a human or the lead';
+    if (applied.review === false && task.review) throw new ConflictError(`${who} removes the review requirement`, task);
+    if (applied.reviewsRequired !== undefined && applied.reviewsRequired < task.reviewsRequired) throw new ConflictError(`${who} lowers the number of approvals`, task);
+    if (applied.criteria) {
+      const kept = new Set(applied.criteria.map((c) => c.text));
+      const gone = task.criteria.filter((c) => !kept.has(c.text));
+      if (gone.length) throw new ConflictError(`${who} removes or rewords acceptance criteria (${gone.map((c) => `"${c.text}"`).join(', ')}); you can add criteria`, task);
+    }
+    if (applied.budget !== undefined) {
+      const looser = ['costUsd', 'tokens'].some((k) => task.budget?.[k] !== undefined && (applied.budget?.[k] === undefined || applied.budget[k] > task.budget[k]));
+      if (looser) throw new ConflictError(`${who} raises or removes a budget`, task);
+    }
+    if (applied.status === 'review' && task.status !== 'review') throw new ConflictError('use submit_for_review: it records how the work was verified and picks a reviewer', task);
+    const over = Store.overBudget(next);
+    // A task blocked for its budget stays blocked (not todo, doing or done) until a person or the lead decides.
+    if (over && task.status === 'blocked' && next.status !== 'blocked') throw new ConflictError(`Budget exceeded: ${over}. ${who[0].toUpperCase()}${who.slice(1)} raises the budget or stops the task.`, task);
+  }
+
   static claimInLock(store, data, task, actor) {
     if (task.status === 'done') throw new ConflictError('task is already done', task);
+    if (Store.overBudget(task) && !Store.isAuthority(data, actor)) throw new ConflictError(`Budget exceeded: ${Store.overBudget(task)}. Only a human or the lead raises the budget or stops the task.`, task);
     if (task.assignee && task.assignee !== actor) throw new ConflictError(`task is already claimed by ${task.assignee}`, task);
     const kids = data.tasks.filter((t) => t.parent === task.id && t.status !== 'done');
     if (kids.length) throw new ConflictError(`this task is split into subtasks; claim one of them: ${kids.map((k) => `"${k.title}" (${k.id})`).join(', ')}`, task);
@@ -813,13 +1029,16 @@ class Store {
       if (target?.startsWith('skill:')) {
         // Hand to whoever has the skill: the least busy agent online, else back on the board with that skill.
         const skill = target.slice(6).toLowerCase();
-        const t0 = Date.now();
+        const t0 = this.now();
         const load = (n) => data.tasks.filter((t) => t.assignee === n && ACTIVE.includes(t.status)).length;
         const pick = Object.values(data.agents).filter((a) => a.name !== actor && (a.skills || []).includes(skill) && t0 - Date.parse(a.lastSeen || 0) < ONLINE_MS)
           .sort((a, b) => load(a.name) - load(b.name))[0];
         if (!task.skills.includes(skill)) task.skills.push(skill);
         target = pick ? pick.name : null;
       }
+      // A task blocked for its budget can go back to the board, still blocked, but not on to another agent.
+      const overBudget = task.status === 'blocked' && Store.overBudget(task) && !Store.isAuthority(data, actor);
+      if (overBudget && target) throw new ConflictError(`Budget exceeded: ${Store.overBudget(task)}. Only a human or the lead raises the budget or stops the task; hand it back to the board without "to" to let go of it.`, task);
       if (target) Store.assertFilesFree(data, id, target, task.files);
       // Ping-pong: handing a task straight back to the agent who just handed it to you.
       const last = task.handoffs[task.handoffs.length - 1];
@@ -830,7 +1049,7 @@ class Store {
       if (target && target !== actor) Store.message(data, { from: actor, to: target, body: `Handed "${task.title}" to you: ${summary}${nextSteps ? ` — next: ${nextSteps}` : ''}`, task: id, kind: 'handoff' });
       const entry = { at: now(), from: actor, to: target, summary, nextSteps: optionalText(nextSteps, 'nextSteps') || '' };
       task.handoffs.push(entry);
-      Object.assign(task, { assignee: target, status: target ? 'doing' : 'todo', updatedAt: now(), lastActor: actor, version: task.version + 1 });
+      Object.assign(task, { assignee: target, status: overBudget ? 'blocked' : target ? 'doing' : 'todo', updatedAt: now(), lastActor: actor, version: task.version + 1 });
       this.lease(task);
       Store.seen(data, actor);
       Store.log(data, actor, 'task.handoff', id, { to: target, summary });
@@ -848,10 +1067,12 @@ class Store {
       const made = [];
       for (const part of parts) {
         const p = typeof part === 'string' ? { title: part } : part || {};
+        // A subtask keeps the review its parent needs unless a human or the lead says otherwise.
+        if (p.review !== undefined && !p.review && parent.review && !Store.isAuthority(data, actor)) throw new ConflictError('a subtask of a task that needs review needs review too; only a human or the lead turns review off', parent);
         const child = upgradeTask({
           id: newId('task'), title: requireText(p.title, 'subtask title', 200), description: optionalText(p.description, 'description') || '',
           status: 'todo', priority: p.priority === undefined ? parent.priority : priorityOf(p.priority), assignee: null,
-          files: p.files === undefined ? [] : normFiles(p.files), skills: p.skills === undefined ? parent.skills.slice() : normWords(p.skills, LIMITS.skills),
+          files: p.files === undefined ? [] : normFiles(p.files, Store.roots(data)), skills: p.skills === undefined ? parent.skills.slice() : normWords(p.skills, LIMITS.skills),
           criteria: p.criteria === undefined ? [] : criteriaFrom(p.criteria), review: p.review === undefined ? parent.review : Boolean(p.review),
           dependsOn: sequential && made.length ? [made[made.length - 1].id] : [], parent: parent.id,
           createdBy: actor, createdAt: now(), updatedAt: now(), version: 1,
@@ -925,10 +1146,11 @@ class Store {
     return this.withLock((data) => {
       const task = Store.findTask(data, id);
       if (task.assignee !== actor) throw new ConflictError(task.assignee ? `only ${task.assignee} can submit this task` : 'claim the task first', task);
+      if (task.status === 'blocked' && Store.overBudget(task) && !Store.isAuthority(data, actor)) throw new ConflictError(`Budget exceeded: ${Store.overBudget(task)}. Only a human or the lead raises the budget or stops the task.`, task);
       let who = reviewer ? requireText(reviewer, 'reviewer', 100) : task.reviewer;
       if (!who || who === 'auto' || who.startsWith('skill:')) {
         const skill = who?.startsWith('skill:') ? who.slice(6) : 'review';
-        const t0 = Date.now();
+        const t0 = this.now();
         const load = (n) => data.tasks.filter((t) => t.reviewer === n && t.status === 'review').length;
         const pool = Object.values(data.agents).filter((a) => a.name !== actor && a.kind !== 'human' && t0 - Date.parse(a.lastSeen || 0) < IDLE_MS);
         who = (pool.filter((a) => (a.skills || []).includes(skill)).sort((a, b) => load(a.name) - load(b.name))[0]
@@ -971,7 +1193,8 @@ class Store {
       } else {
         task.approvals = [];
         task.counters.rejections += 1;
-        Object.assign(task, { status: 'doing' });
+        // The submitted commit was not accepted: it no longer vouches for the work.
+        Object.assign(task, { status: 'doing', submittedSha: null });
         if (task.counters.rejections >= ESCALATE_AT) Store.escalate(data, task, `sent back in review ${task.counters.rejections} times: author and reviewer disagree on what done means`);
       }
       if (task.assignee) Store.message(data, { from: actor, to: task.assignee, body: approve ? (finished ? `Approved "${task.title}".` : `Approved "${task.title}" (${task.approvals.length}/${task.reviewsRequired}).`) : `Changes requested on "${task.title}": ${comment}`, task: id, kind: approve ? 'approval' : 'changes-requested' });
@@ -979,6 +1202,9 @@ class Store {
       this.lease(task);
       Store.seen(data, actor);
       Store.log(data, actor, approve ? (finished ? 'task.approved' : 'task.approval') : 'task.changes_requested', id, comment || '');
+      // Every task that reaches done says so with `task.done`, also when the last approval closed it,
+      // so a webhook or a reader of the log that waits for task.done sees it.
+      if (finished) Store.log(data, actor, 'task.done', id, { status: 'done', via: 'review' });
       return task;
     });
   }
@@ -1022,7 +1248,7 @@ class Store {
       const at = now();
       for (const [key, value] of Object.entries(metrics || {})) {
         if (typeof value !== 'number' || !Number.isFinite(value)) throw new ValidationError(`metric ${key} must be a number`);
-        if (!/^[\w.\-/]{1,40}$/.test(key)) throw new ValidationError(`metric name ${key} is not allowed (letters, digits, . _ - /)`);
+        if (!/^[\w.\-/]{1,40}$/.test(key) || isReservedKey(key)) throw new ValidationError(`metric name ${key} is not allowed (letters, digits, . _ - /; not a reserved word)`);
         if (!task.metrics[key] && Object.keys(task.metrics).length >= LIMITS.metricKeys) throw new ValidationError(`at most ${LIMITS.metricKeys} metrics per task`);
         const series = task.metrics[key] ||= [];
         series.push({ at, v: value });
@@ -1101,6 +1327,12 @@ class Store {
       const i = data.tasks.findIndex((t) => t.id === id);
       if (i < 0) throw new NotFoundError(`task ${id} not found`);
       if (data.tasks[i].version !== version) throw new ConflictError('task was changed; re-read and retry', data.tasks[i]);
+      // A task is deleted by whoever holds it, by its creator while nobody holds it, or by a human or the lead.
+      const held = data.tasks[i];
+      if (!Store.isAuthority(data, actor)) {
+        if (held.assignee && held.assignee !== actor) throw new ConflictError(`${held.assignee} holds this task${ACTIVE.includes(held.status) ? ' and is working on it' : ''}; only they, a human or the lead can delete it`, held);
+        if (!held.assignee && held.createdBy !== actor) throw new ConflictError(`only ${held.createdBy}, who created this task, a human or the lead can delete it`, held);
+      }
       const [task] = data.tasks.splice(i, 1);
       for (const t of data.tasks) if (t.dependsOn.includes(id)) t.dependsOn = t.dependsOn.filter((d) => d !== id);
       Store.log(data, actor, 'task.deleted', id, task.title);
@@ -1122,7 +1354,7 @@ class Store {
     const counts = Object.fromEntries(STATUSES.map((s) => [s, 0]));
     let tokens = 0; let costUsd = 0;
     for (const t of data.tasks) { counts[t.status] += 1; tokens += t.usage.tokens; costUsd += t.usage.costUsd; }
-    const t0 = Date.now();
+    const t0 = this.now();
     const online = Object.values(data.agents).filter((a) => t0 - Date.parse(a.lastSeen || 0) < ONLINE_MS).length;
     const complete = data.tasks.length > 0 && counts.done === data.tasks.length;
     return { counts, total: data.tasks.length, usage: { tokens, costUsd: Math.round(costUsd * 100) / 100 }, agents: Object.keys(data.agents).length, online, seq: data.seq,
@@ -1155,6 +1387,11 @@ class Store {
 
   setSettings(changes, actor = 'you') {
     return this.withLock((data) => {
+      if (Object.hasOwn(changes || {}, 'inboxHuman') && !Store.isHuman(data, actor)) throw new ConflictError('only a human decides whether "you:" lines in WORKBOARD.md act as the human');
+      // The callers check who may change what; the settings only a person sets are checked here as well,
+      // so no new door (a tool, a route, an Inbox command) can hand them to an agent or the lead by mistake.
+      const personal = HUMAN_SETTINGS.filter((k) => Object.hasOwn(changes || {}, k));
+      if (personal.length && !Store.isHuman(data, actor)) throw new ConflictError(`only a human changes ${personal.join(', ')}`);
       Object.assign(data.settings, changes);
       // Internal bookkeeping (sync cursors) is not activity worth a log line.
       if (actor !== 'agenthaven') Store.log(data, actor, 'settings.updated', this.workspace, Object.keys(changes).join(', '));
@@ -1166,3 +1403,7 @@ class Store {
 require('./guard').install(Store);
 
 module.exports = { ESCALATE_AT, Store, ConflictError, ValidationError, NotFoundError, STATUSES, ACTIVE, AGENT_KINDS, defaultDataDir, overlaps, normFile };
+Object.assign(module.exports, { relFile, relInside, foldCase, isReservedKey, assertPlainPath, LEASE_MS, HUMAN_SETTINGS });
+
+// Reservations, stale-work recovery, the archive, links and the Definition of Done (after the exports: they require this file).
+require('./extensions').install(Store);
