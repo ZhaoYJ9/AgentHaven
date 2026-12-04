@@ -343,6 +343,38 @@ test('HTTP: linking a folder shares the board as files', async () => {
   }
 });
 
+test('HTTP: sharing a file is invalid and leaves the workspace unlinked', async () => {
+  const root = tmpDir('ah-http-workboard-');
+  const s = new Store({ dataDir: path.join(root, 'data') });
+  const file = path.join(root, 'notes.txt');
+  fs.writeFileSync(file, 'keep these notes\n');
+  const settings = s.getSettings();
+  const { server, url } = await start({ store: s });
+  try {
+    const json = { 'Content-Type': 'application/json' };
+    const res = await fetch(`${url}api/workboard`, { method: 'POST', headers: json, body: JSON.stringify({ dir: file }) });
+    assert.equal(res.status, 400);
+    assert.deepEqual(await res.json(), { error: `not a folder: ${file}`, code: 'INVALID' });
+    assert.deepEqual(s.getSettings(), settings, 'invalid input must not save settings');
+    const state = await (await fetch(`${url}api/workboard`)).json();
+    assert.equal(state.dir, null);
+    assert.equal(state.linked, false, 'invalid input must not start a watcher');
+    assert.equal(fs.readFileSync(file, 'utf8'), 'keep these notes\n');
+
+    const dir = path.join(root, 'new-board');
+    assert.equal(fs.existsSync(dir), false);
+    const linked = await fetch(`${url}api/workboard`, { method: 'POST', headers: json, body: JSON.stringify({ dir }) });
+    assert.equal(linked.status, 201);
+    assert.equal((await linked.json()).linked, true);
+    assert.equal(s.getSettings().workboardDir, dir);
+    assert.ok(fs.existsSync(path.join(dir, wb.BOARD)));
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('connect: Gemini CLI (JSON) and Codex (TOML) keep their other settings', () => {
   const connect = require('../src/connect');
   const home = tmpDir('ah-home-');
