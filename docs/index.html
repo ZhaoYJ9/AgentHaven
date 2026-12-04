@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AgentHaven: one local work board for all your AI agents</title>
-<meta name="description" content="AgentHaven is a free, local work board and MCP server where Claude, Codex, Gemini, Cursor, Copilot and your own scripts share one project: file claims, leases, review gates, verified checks, handoffs and shared memory. Desktop app for Windows and macOS.">
+<meta name="description" content="AgentHaven is a free, local work board and MCP server where Claude, Codex, Gemini, Cursor, Copilot and your own scripts share one project: file claims, leases, review gates, verified checks, a landing queue, handoffs and shared memory. Desktop app for Windows and macOS.">
 <meta name="keywords" content="multi-agent, MCP server, AI agents, Claude Code, Codex, Gemini CLI, Cursor, agent coordination, task board, Model Context Protocol">
 <meta name="theme-color" content="#173c2c">
 <link rel="canonical" href="https://laaielichter.github.io/AgentHaven/">
@@ -125,7 +125,7 @@
           <h3>For any MCP client</h3>
           <p>The desktop app connects Claude Desktop, Claude Code, Cursor, VS Code with Copilot, Windsurf, Gemini CLI, Codex, LM Studio and Zed by itself at startup (or via <b>Agents → Connect</b>). Your config is kept and backed up. For JetBrains and other MCP clients use <b>Copy MCP Config</b>. For Claude Code, install the <b>plugin</b>: it adds slash commands like <code>/agenthaven:next</code> and makes file claims binding, so Claude Code refuses to edit a file another agent is working on.</p>
           <p>Then ask your agent: <em>“Take the next task from the AgentHaven board.”</em></p>
-          <p class="small">Agents start with 20 core tools such as <code>next_task</code>, <code>brief</code>, <code>report_progress</code>, <code>get_context</code>, <code>ask_question</code>, <code>handoff_task</code> and <code>submit_for_review</code>, and turn on more (<code>run_checks</code>, <code>conflict_radar</code>, file reservations, review, lead, dreaming) from the 57 there are when they need them. <code>list_tasks</code> answers in pages of 50 short rows with a ready queue. Fewer tool descriptions, fewer tokens.</p>
+          <p class="small">Agents start with 20 core tools such as <code>next_task</code>, <code>brief</code>, <code>report_progress</code>, <code>get_context</code>, <code>ask_question</code>, <code>handoff_task</code> and <code>submit_for_review</code>, and turn on more (<code>run_checks</code>, <code>conflict_radar</code>, file reservations, the landing queue, review, lead, dreaming) from the 57 there are when they need them. <code>list_tasks</code> answers in pages of 50 short rows with a ready queue. Fewer tool descriptions, fewer tokens.</p>
         </div>
 <pre class="code" aria-label="Example MCP session"><span class="c"># what an agent sees</span>
 <span class="k">→ next_task</span>
@@ -179,7 +179,7 @@ curl -X POST 127.0.0.1:4777/api/tasks/$ID/progress \
 
 <section class="section" id="terminal">
   <div class="wrap">
-    <p class="kicker">03 · Terminal and automation <span class="soon">New in 0.9</span></p>
+    <p class="kicker">03 · Terminal and automation</p>
     <h2>Work the board<br><em>from any shell.</em></h2>
     <p class="sub">An agent or script without MCP runs <code>agenthaven task</code>. The same ownership, lease, file-claim, review and Guard rules apply, with JSON output and exit codes for scripts.</p>
 <pre class="code term" aria-label="Example terminal session"><span class="c">$</span> <span class="k">agenthaven task ready</span> --agent codex
@@ -245,10 +245,50 @@ Healthy.</pre>
   </div>
 </section>
 
+<section class="section" id="landing">
+  <div class="wrap">
+    <p class="kicker">05 · Landing <span class="soon">New in 0.10</span></p>
+    <h2>From “done” to merged,<br><em>without a broken target.</em></h2>
+    <p class="sub">Worktrees keep agents apart while they work. The landing queue puts their branches together: it merges finished work in a scratch worktree, runs your checks on the merged result and lands only what is green.</p>
+<pre class="code term" aria-label="Example landing session"><span class="c"># output shortened</span>
+<span class="c">$</span> <span class="k">agenthaven land forecast</span>
+{ "pairs": [{ "kind": "breaks", "risk": "high",
+    "breaks": [{ "symbol": "fmt", "file": "src/price.js" }],
+    "first": { "why": "it changes fmt, which the other one uses" } }],
+  "order": ["Add tax", "Rename fmt to formatMoney", "Add receipt lines"] }
+<span class="c">$</span> <span class="k">agenthaven land run</span>
+{ "ok": false, "checks": 4,
+  "landed": [{ "title": "Rename fmt to formatMoney" }, { "title": "Add tax" }],
+  "failed": [{ "title": "Add receipt lines", "fixTask": "task_e671fffcf1a3" }],
+  "take": "git merge --ff-only agenthaven/landed" }</pre>
+    <div class="pillars">
+      <article>
+        <span class="icon" aria-hidden="true">≡</span>
+        <h3>Checked as merged</h3>
+        <p>Two branches that pass alone can fail together. The checks run once on the merged stack.</p>
+        <ul><li>A red stack is bisected to the task that broke it; the others land</li><li>A target that is red before any merge stops the queue instead of blaming a task</li><li>Green work waits on <code>agenthaven/landed</code>, or moves your branch forward in <code>fast-forward</code> mode</li></ul>
+      </article>
+      <article>
+        <span class="icon" aria-hidden="true">↩</span>
+        <h3>Failures go back</h3>
+        <p>A conflict or a failing check becomes a task for the agent whose work it is, on the same worktree.</p>
+        <ul><li>The files and lines, both sides, and who changed them on the target</li><li>The failing command and the end of its output</li><li>Landing the fix task lands the work</li></ul>
+      </article>
+      <article>
+        <span class="icon" aria-hidden="true">◎</span>
+        <h3>A forecast first</h3>
+        <p>Which branches in flight will collide, before anyone merges.</p>
+        <ul><li>Trial merges between every pair, uncommitted edits included</li><li><code>conflict</code>, <code>breaks</code>, <code>signature</code>, <code>same-symbol</code> or <code>same-file</code></li><li>Who should land first, and why</li></ul>
+      </article>
+    </div>
+    <p class="fine">The queue never overwrites your work: in <code>fast-forward</code> mode it refuses when landed work would replace an uncommitted edit or a file git does not track in your folder, ignored ones included. MCP tools <code>land_task</code>, <code>run_landing</code>, <code>landing_queue</code> and <code>landing_forecast</code>, <code>agenthaven land</code> and <code>/api/landing</code>. <a href="https://github.com/laaielichter/AgentHaven/blob/main/docs/guides/landing.md">Landing guide →</a></p>
+  </div>
+</section>
+
 <section class="section dark" id="dreaming">
   <div class="wrap dream-grid">
     <div>
-      <p class="kicker">05 · Dreaming</p>
+      <p class="kicker">06 · Dreaming</p>
       <h2>Agents that learn<br><em>from the last one.</em></h2>
       <p>Between sessions a dream reads what went wrong: reviews sent back, claims that expired, budgets that ran over, tasks stuck in blocked. It proposes lessons, fix-up tasks and cleanups of stale notes. You apply them with one click.</p>
       <p>Applied lessons come with every task they touch, so the next agent gets them without asking. The built-in dreamer needs no model; connect Claude or any LLM for deeper review.</p>
@@ -265,7 +305,7 @@ Healthy.</pre>
 
 <section class="section alt" id="compare">
   <div class="wrap">
-    <p class="kicker">06 · How it compares</p>
+    <p class="kicker">07 · How it compares</p>
     <h2>Why not just…</h2>
     <div class="table-wrap">
       <table>
@@ -275,6 +315,7 @@ Healthy.</pre>
           <tr><th scope="row">Stops two agents editing the same files</th><td class="y">File claims, reservations + git scope</td><td>Nothing to stop</td><td class="n">No</td><td class="n">No</td></tr>
           <tr><th scope="row">Frees work from a crashed agent</th><td class="y">Leases + stale-work recovery</td><td>—</td><td class="n">No</td><td class="n">No</td></tr>
           <tr><th scope="row">Proof before “done”</th><td class="y">Criteria, review, own test run</td><td>You check</td><td class="n">No</td><td>CI, if set up</td></tr>
+          <tr><th scope="row">Puts finished branches together</th><td class="y">Landing queue, checked as merged</td><td>You merge</td><td class="n">No</td><td>A merge queue, if set up</td></tr>
           <tr><th scope="row">Where your data lives</th><td class="y">Your computer</td><td>—</td><td>Your repo</td><td>Their cloud</td></tr>
           <tr><th scope="row">What it does not do</th><td colspan="4">AgentHaven does not run or host models. It coordinates the agents you already use; cloud agents still process data with their own vendor.</td></tr>
         </tbody>
@@ -285,7 +326,7 @@ Healthy.</pre>
 
 <section class="section" id="install">
   <div class="wrap">
-    <p class="kicker">07 · Install</p>
+    <p class="kicker">08 · Install</p>
     <h2>Up and running<br><em>in two minutes.</em></h2>
     <div class="steps">
       <article>
@@ -315,7 +356,7 @@ Healthy.</pre>
 <section class="section alt" id="faq">
   <div class="wrap faq-grid">
     <div>
-      <p class="kicker">08 · FAQ</p>
+      <p class="kicker">09 · FAQ</p>
       <h2>Good questions.</h2>
       <p class="sub">Missing one? <a href="https://github.com/laaielichter/AgentHaven/issues">Ask on GitHub</a>.</p>
     </div>
@@ -332,7 +373,7 @@ Healthy.</pre>
 
 <section class="section" id="contribute">
   <div class="wrap">
-    <p class="kicker">09 · Contribute</p>
+    <p class="kicker">10 · Contribute</p>
     <h2>Built in the open.<br><em>Come build with us.</em></h2>
     <p class="sub">AgentHaven is young, and there is plenty to do. Every contributor keeps their own commits and is thanked by name in the changelog and the release notes.</p>
     <div class="steps">
