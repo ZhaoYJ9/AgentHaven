@@ -105,6 +105,7 @@ HTTP schemas; existing Store validation remains authoritative.
 | `GET` | `/api/activity` | Read recent activity; Agent | Query `limit` (default 50); [`recent_activity`](../src/mcp.js) |
 | `GET` | `/api/workboard` | Inspect linked folder and instructions; Agent | None; no MCP equivalent |
 | `POST` | `/api/workboard` | Link/create folder and start sync; Agent | Absolute `dir`; no MCP equivalent |
+| `PATCH` | `/api/workboard` | Let `you:` Inbox lines act as the human (default off); Human | Boolean `inboxHuman`; no MCP equivalent |
 | `DELETE` | `/api/workboard` | Stop sync and unlink folder; Agent | Empty body; no MCP equivalent |
 | `GET` | `/api/stream` | Subscribe to workspace changes; Agent | SSE, `change` events and keepalive comments; no MCP equivalent |
 

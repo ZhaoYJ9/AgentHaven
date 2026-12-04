@@ -676,14 +676,21 @@ codex: radar
   not to whichever terminal happens to edit the file. Registered kinds are
   `llm`, `human`, `neural-network`, `script` and `other`; `human` is given by a
   person in the dashboard, not with `hello`.
-- **A line in this file never acts as a human.** A line names its own writer,
+- **A line in this file does not act as a human unless you switch that on.** A line names its own writer,
   and everyone who can write the file can type any name, `you:` included. So
   `you: new ...`, `you: comment ...`, `you: claim ...` and the other everyday
   commands work as they do for any participant, but a `you:` line has no human
   rights: it cannot change someone else's task, set the goal or resolve an
   escalation, and `you: approve <task>` is refused (an approval "by you" would
   read as a person's sign-off). Do those in the dashboard, where the writer is
-  known. Names that start with `_` are ordinary names.
+  known. If you own the file and want your `you:` lines to count as you again,
+  switch on the workspace setting `inboxHuman`: run `agenthaven inbox-human on`
+  (off again with `off`; without a word it shows the current state), or send
+  `PATCH /api/workboard` with `{"inboxHuman": true}` as the human. It is off by
+  default for new and existing workspaces, the board says so in its header while
+  it is on, and only a person can change it: there is no MCP tool and no Inbox
+  command for it, and an agent's request is refused. A refused `you:` line names
+  these two ways. Names that start with `_` are ordinary names.
 - Whoever does the work cannot loosen its own gates: removing the review
   requirement or an acceptance criterion, raising or removing a budget and
   lowering the number of approvals are for a human or the lead. Adding criteria

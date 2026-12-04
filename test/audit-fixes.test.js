@@ -98,6 +98,71 @@ test('identity: a line in WORKBOARD.md never acts as a human', () => {
   assert.equal(s.fileLine, undefined, 'the store is not left in file mode');
 });
 
+test('identity: only a person lets "you:" lines act as the human (inboxHuman, off by default)', async () => {
+  const s = tmpStore();
+  const dir = tmp('ah-board-');
+  const file = path.join(dir, wb.BOARD);
+  s.setSettings({ workboardDir: dir }, 'agenthaven');
+  wb.syncOnce(s, dir);
+  const run = (...lines) => { fs.appendFileSync(file, `${lines.join('\n')}\n`); return wb.syncOnce(s, dir).results; };
+  const t = s.createTask({ title: 'gated', review: true, actor: 'you' });
+  s.claimTask(t.id, { actor: 'codex' });
+  s.submitForReview(t.id, { actor: 'codex', summary: 'done', verification: 'npm test: 3 passed' });
+
+  // Off by default: the refusal says exactly how to switch it on.
+  assert.equal(s.getSettings().inboxHuman, undefined);
+  for (const line of [`you: approve ${t.id}`, 'you: goal Ship it']) {
+    const r = run(line)[0];
+    assert.equal(r.ok, false, line);
+    assert.match(r.message, /run "agenthaven inbox-human on", or PATCH \/api\/workboard \{"inboxHuman": true\} as the human/, line);
+  }
+  assert.doesNotMatch(run('codex: goal Mine')[0].message, /inbox-human/, 'the hint is for the person, not for agents');
+
+  // An agent cannot switch it on: not over MCP, not in the Inbox, not over HTTP, not through the store.
+  const codex = session(s, 'codex');
+  const tools = codex.handle({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'enable_tools', arguments: { profiles: ['all'] } } }).result.structuredContent.tools;
+  assert.equal(tools.some((n) => /inbox|setting/i.test(n) && n !== 'inbox'), false, 'no MCP tool for it');
+  assert.match(codex('register_agent', { inboxHuman: true }), /unknown argument "inboxHuman"/);
+  for (const line of ['codex: inbox-human on', 'you: inbox-human on', 'codex: hello inboxHuman=true kind=human']) assert.equal(run(line)[0].ok, false, line);
+  assert.throws(() => s.setInboxHuman({ actor: 'codex', on: true }), /only a human decides/);
+  assert.throws(() => s.setSettings({ inboxHuman: true }, 'codex'), /only a human decides/);
+  assert.throws(() => s.setInboxHuman({ actor: 'you', on: 'yes' }), { code: 'INVALID' });
+  s.takeLead({ actor: 'you', agent: 'lead-bot' });
+  assert.throws(() => s.setInboxHuman({ actor: 'lead-bot', on: true }), /only a human decides/, 'not the lead either');
+  const { server, url } = await start({ store: s, dream: false });
+  const patch = (headers, body) => fetch(`${url}api/workboard`, { method: 'PATCH', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await patch({ 'x-agenthaven-agent': 'codex' }, { inboxHuman: true })).status, 409);
+    assert.notEqual(s.getSettings().inboxHuman, true);
+    assert.equal(run(`you: approve ${t.id}`)[0].ok, false);
+
+    // The person switches it on: "you:" lines act as the human again.
+    const res = await patch({}, { inboxHuman: true });
+    assert.deepEqual([res.status, await res.json()], [200, { inboxHuman: true }]);
+    assert.equal((await (await fetch(`${url}api/workboard`)).json()).inboxHuman, true);
+  } finally { server.closeAllConnections?.(); server.close(); }
+  assert.match(fs.readFileSync(file, 'utf8') && wb.renderBoard(s), /`you:` lines in the Inbox act as the human/);
+  assert.equal(run('you: goal Ship it | done when: tests pass')[0].ok, true);
+  assert.equal(s.stats().goal.text, 'Ship it');
+  const ok = run(`you: approve ${t.id}`)[0];
+  assert.equal(ok.ok, true, ok.message);
+  assert.equal(s.getTask(t.id).status, 'done');
+  // Agents gain nothing from it.
+  assert.equal(run('codex: goal Mine')[0].ok, false);
+  assert.equal(run('codex: hello kind=human')[0].ok, false);
+  assert.equal(s.fileLine, undefined);
+
+  // Off again with the CLI, as the person at the keyboard.
+  const env = { ...process.env, AGENTHAVEN_HOME: s.dataDir, AGENTHAVEN_WORKSPACE: 'default' };
+  const cmd = (...args) => execFileSync(process.execPath, [cli, 'inbox-human', ...args], { encoding: 'utf8', env });
+  assert.match(cmd(), /act as the human\. Everyone who can write/);
+  assert.match(cmd('off'), /do not act as the human \(the default\)/);
+  assert.equal(s.getSettings().inboxHuman, false);
+  assert.equal(run('you: goal Another')[0].ok, false);
+  assert.match(cmd('on'), /act as the human/);
+  assert.equal(s.getSettings().inboxHuman, true);
+});
+
 // ---- 2. the holder cannot loosen its own gates ----------------------------------------
 
 test('gates: review, criteria, budget and the review status are for a human or the lead', () => {

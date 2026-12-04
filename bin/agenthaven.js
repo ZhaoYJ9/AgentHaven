@@ -71,6 +71,7 @@ Usage:
   agenthaven link <folder> [--workspace name]                share the board as WORKBOARD.md + LOGBOOK.md in a folder,
                                                              so agents without MCP can join by editing a file
   agenthaven unlink       [--workspace name]                 stop sharing the board as files
+  agenthaven inbox-human  [on|off] [--workspace name]        let "you:" lines in WORKBOARD.md act as the human (default off)
   agenthaven sync         [--watch] [--workspace name]       apply WORKBOARD.md Inbox commands and rewrite the board
   agenthaven instructions [--workspace name]                 text to paste into AGENTS.md, CLAUDE.md, GEMINI.md, ...
   agenthaven board        [--workspace name]                 print the board as Markdown
@@ -108,7 +109,7 @@ const requireKnownWorkspace = (name) => {
 
 // The commands people type, for the "Did you mean" hint on a typo. Keep it in
 // step with the switch below; `run-checks` is internal and left out (#209).
-const COMMANDS = ['serve', 'mcp', 'tools', 'connect', 'config', 'link', 'unlink', 'sync', 'instructions',
+const COMMANDS = ['serve', 'mcp', 'tools', 'connect', 'config', 'link', 'unlink', 'inbox-human', 'sync', 'instructions',
   'board', 'status', 'repo', 'checks', 'radar', 'dream', 'hook', 'version', 'help'];
 // Edit distance where swapping two neighbouring letters counts as one edit, so
 // `stauts` is one edit from `status`.
@@ -245,6 +246,19 @@ switch (cmd) {
     }
     s.setSettings({ workboardDir: null });
     console.log(`Workspace "${workspace}" is no longer shared as files.`);
+    break;
+  }
+  case 'inbox-human': {
+    // Run by the person at the keyboard: whether "you:" lines in WORKBOARD.md act as the human.
+    requireKnownWorkspace(workspace);
+    const s = store();
+    const want = (positional[0] || '').toLowerCase();
+    if (want && !['on', 'off'].includes(want)) fail('usage: agenthaven inbox-human [on|off]');
+    if (want) s.setInboxHuman({ actor: 'you', on: want === 'on' });
+    const on = s.getSettings().inboxHuman === true;
+    console.log(on
+      ? `"you:" lines in the WORKBOARD.md of workspace "${workspace}" act as the human. Everyone who can write that file can type "you:"; switch it off with "agenthaven inbox-human off".`
+      : `"you:" lines in the WORKBOARD.md of workspace "${workspace}" do not act as the human (the default). Switch it on with "agenthaven inbox-human on".`);
     break;
   }
   case 'sync': {

@@ -727,6 +727,20 @@ class Store {
     });
   }
 
+  // Whether "you:" lines in WORKBOARD.md act as the human. Off unless a person
+  // switches it on (dashboard/HTTP as the human, or the CLI): everyone who can
+  // write the file can type "you:", so this is the owner's call, never an agent's.
+  setInboxHuman({ actor, on }) {
+    actor = requireText(actor, 'actor', 100);
+    if (typeof on !== 'boolean') throw new ValidationError('inboxHuman must be true or false');
+    return this.withLock((data) => {
+      if (!Store.isHuman(data, actor)) throw new ConflictError('only a human decides whether "you:" lines in WORKBOARD.md act as the human');
+      data.settings.inboxHuman = on;
+      Store.log(data, actor, 'settings.updated', this.workspace, `inboxHuman=${on}`);
+      return { inboxHuman: on };
+    });
+  }
+
   setGoal({ actor, text, doneWhen }) {
     actor = requireText(actor, 'actor', 100);
     return this.withLock((data) => {
@@ -1342,6 +1356,7 @@ class Store {
 
   setSettings(changes, actor = 'you') {
     return this.withLock((data) => {
+      if (Object.hasOwn(changes || {}, 'inboxHuman') && !Store.isHuman(data, actor)) throw new ConflictError('only a human decides whether "you:" lines in WORKBOARD.md act as the human');
       Object.assign(data.settings, changes);
       // Internal bookkeeping (sync cursors) is not activity worth a log line.
       if (actor !== 'agenthaven') Store.log(data, actor, 'settings.updated', this.workspace, Object.keys(changes).join(', '));

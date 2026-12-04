@@ -164,7 +164,7 @@ function createServer({ store, dataDir, human = 'you', onError = () => {}, dream
     ['GET', /^\/api\/activity$/, (q, b, a) => a.s.activity({ limit: Number(q.get('limit')) || 50 })],
     ['GET', /^\/api\/workboard$/, (q, b, a) => {
       const dir = a.s.getSettings().workboardDir || null;
-      return { dir, linked: watchers.has(a.s.workspace), instructions: dir ? workboard.agentInstructions(dir) : null };
+      return { dir, linked: watchers.has(a.s.workspace), inboxHuman: a.s.getSettings().inboxHuman === true, instructions: dir ? workboard.agentInstructions(dir) : null };
     }],
     ['POST', /^\/api\/workboard$/, (q, b, a) => {
       if (typeof b.dir !== 'string' || !path.isAbsolute(b.dir)) throw Object.assign(new Error('dir must be an absolute folder path'), { code: 'INVALID' });
@@ -175,6 +175,7 @@ function createServer({ store, dataDir, human = 'you', onError = () => {}, dream
       link(a.s, dir);
       return { dir, linked: true, instructions: workboard.agentInstructions(dir) };
     }],
+    ['PATCH', /^\/api\/workboard$/, (q, b, a) => a.s.setInboxHuman({ actor: a.actor, on: b.inboxHuman })],
     ['DELETE', /^\/api\/workboard$/, (q, b, a) => { a.s.setSettings({ workboardDir: null }, a.actor); link(a.s, null); return { linked: false }; }],
   ];
 
