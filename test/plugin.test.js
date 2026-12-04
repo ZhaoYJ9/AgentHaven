@@ -81,13 +81,15 @@ test('results are compact JSON, plus structuredContent from protocol 2025-06-18'
   assert.ok(!r.content[0].text.includes('\n'), 'no indentation');
   assert.equal(r.structuredContent.title, 'Compact');
   const listed = rpc(modern, 'tools/call', { name: 'list_tasks', arguments: {} }).result;
-  assert.equal(listed.structuredContent.result[0].title, 'Compact', 'arrays are wrapped in an object');
+  assert.equal(listed.structuredContent.tasks[0].title, 'Compact');
+  const agents = rpc(modern, 'tools/call', { name: 'list_agents', arguments: {} }).result;
+  assert.equal(agents.structuredContent.result[0].name, 'a', 'arrays are wrapped in an object');
 
   const old = createHandler({ store: s, agent: 'b' });
   init(old, '2024-11-05');
   const r2 = rpc(old, 'tools/call', { name: 'list_tasks', arguments: {} }).result;
   assert.equal(r2.structuredContent, undefined);
-  assert.equal(JSON.parse(r2.content[0].text)[0].title, 'Compact');
+  assert.equal(JSON.parse(r2.content[0].text).tasks[0].title, 'Compact');
 });
 
 test('prompts: listed, filled in, and required arguments enforced', () => {

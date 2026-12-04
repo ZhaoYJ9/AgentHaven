@@ -16,11 +16,14 @@ for (const a of rawArgs) {
   else args.push(a);
 }
 const fail = (msg) => { console.error(msg); process.exit(1); };
+// The board commands (task, brief, doctor, export, import, templates) parse their
+// own options in src/cli.js, with their own --help and exit codes.
+const BOARD_COMMANDS = new Set(require('../src/cli').COMMANDS);
 // Refuse flags the command does not know, and flags without the value they
 // need, before anything is read or written. `hook` stays tolerant: editors
 // call it and it must never fail on an extra argument. `--off` keeps its own
 // usage error in the `connect` command, and `checks --clear` keeps its own.
-if (cmd !== 'hook') {
+if (cmd !== 'hook' && !BOARD_COMMANDS.has(cmd)) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (!a.startsWith('--')) continue;
@@ -46,7 +49,7 @@ const workspace = flag('workspace', process.env.AGENTHAVEN_WORKSPACE || 'default
 // at the process boundary also covers async paths (serve, hook, run-checks)
 // without reindenting the whole command switch below. Set AGENTHAVEN_DEBUG=1
 // to see the stack of a fixable error too.
-const EXPECTED_ERROR_CODES = new Set(['INVALID', 'NOT_FOUND', 'CONFLICT']);
+const EXPECTED_ERROR_CODES = new Set(['INVALID', 'NOT_FOUND', 'CONFLICT', 'DAMAGED']);
 const report = (err) => {
   if (err instanceof Error && EXPECTED_ERROR_CODES.has(err.code) && process.env.AGENTHAVEN_DEBUG !== '1') fail(err.message);
   console.error(err instanceof Error ? err.stack : err);
@@ -71,6 +74,7 @@ Usage:
   agenthaven link <folder> [--workspace name]                share the board as WORKBOARD.md + LOGBOOK.md in a folder,
                                                              so agents without MCP can join by editing a file
   agenthaven unlink       [--workspace name]                 stop sharing the board as files
+  agenthaven inbox-human  [on|off] [--workspace name]        let "you:" lines in WORKBOARD.md act as the human (default off)
   agenthaven sync         [--watch] [--workspace name]       apply WORKBOARD.md Inbox commands and rewrite the board
   agenthaven instructions [--workspace name]                 text to paste into AGENTS.md, CLAUDE.md, GEMINI.md, ...
   agenthaven board        [--workspace name]                 print the board as Markdown
@@ -81,6 +85,14 @@ Usage:
   agenthaven radar                                           files changed on more than one active branch
   agenthaven dream        [--workspace name]                 look back at past mistakes now and propose lessons
   agenthaven dream --prompt                                  print the instructions for a Claude (or other LLM) dreaming agent
+  agenthaven task <list|ready|show|search|create|claim|next|progress|check|comment|done|release> [--agent name] [--json]
+                                                             work on the board from a shell, no MCP needed (agenthaven task --help)
+  agenthaven brief        [--agent name] [--json]            what changed since your last session, what you hold, what is ready
+  agenthaven doctor       [--fix] [--json]                   check the workspace and the install; every finding says how to fix it
+  agenthaven export       [--format json|jsonl|markdown] [--out file]   back up the board, or print it as Markdown for people
+  agenthaven import <file> [--merge|--replace] [--dry-run]   read an export back (validated, Guard applied)
+  agenthaven templates    [set <name> ...|remove <name>]     task templates for "task create --template" and create_task
+${require('../src/cli-extra').HELP}
 
 Scripts and training jobs can use the HTTP API of "serve" with the header
 X-AgentHaven-Agent: <name> (see examples/report_progress.py).
@@ -90,7 +102,7 @@ Data is stored in ${defaultDataDir()} (override with AGENTHAVEN_HOME).`;
 // `agenthaven <command> --help` (or -h) prints the usage and stops, before the
 // command reads or writes anything: people ask for help to learn what a command
 // does before they run it (#179). `hook` is left alone, as above.
-if (cmd !== 'hook' && (has('help') || args.includes('-h'))) {
+if (cmd !== 'hook' && !BOARD_COMMANDS.has(cmd) && (has('help') || args.includes('-h'))) {
   console.log(HELP);
   process.exit(0);
 }
@@ -108,8 +120,10 @@ const requireKnownWorkspace = (name) => {
 
 // The commands people type, for the "Did you mean" hint on a typo. Keep it in
 // step with the switch below; `run-checks` is internal and left out (#209).
-const COMMANDS = ['serve', 'mcp', 'tools', 'connect', 'config', 'link', 'unlink', 'sync', 'instructions',
-  'board', 'status', 'repo', 'checks', 'radar', 'dream', 'hook', 'version', 'help'];
+const COMMANDS = ['serve', 'mcp', 'tools', 'connect', 'config', 'link', 'unlink', 'inbox-human', 'sync', 'instructions',
+  'board', 'status', 'repo', 'checks', 'radar', 'dream', 'hook', 'version', 'help',
+  'task', 'brief', 'doctor', 'export', 'import', 'templates',
+  ...require('../src/cli-extra').COMMANDS];
 // Edit distance where swapping two neighbouring letters counts as one edit, so
 // `stauts` is one edit from `status`.
 const editDistance = (a, b) => {
@@ -247,6 +261,19 @@ switch (cmd) {
     console.log(`Workspace "${workspace}" is no longer shared as files.`);
     break;
   }
+  case 'inbox-human': {
+    // Run by the person at the keyboard: whether "you:" lines in WORKBOARD.md act as the human.
+    requireKnownWorkspace(workspace);
+    const s = store();
+    const want = (positional[0] || '').toLowerCase();
+    if (want && !['on', 'off'].includes(want)) fail('usage: agenthaven inbox-human [on|off]');
+    if (want) s.setInboxHuman({ actor: 'you', on: want === 'on' });
+    const on = s.getSettings().inboxHuman === true;
+    console.log(on
+      ? `"you:" lines in the WORKBOARD.md of workspace "${workspace}" act as the human. Everyone who can write that file can type "you:"; switch it off with "agenthaven inbox-human off".`
+      : `"you:" lines in the WORKBOARD.md of workspace "${workspace}" do not act as the human (the default). Switch it on with "agenthaven inbox-human on".`);
+    break;
+  }
   case 'sync': {
     const wb = require('../src/workboard');
     const s = store();
@@ -329,8 +356,16 @@ switch (cmd) {
     console.log(require('../package.json').version);
     break;
   case 'hook': // called by editor hooks (the Claude Code plugin); reads JSON on stdin
-    require('../src/hooks').run(positional[0], { store, agent: flag('agent', process.env.AGENTHAVEN_AGENT || 'claude-code') })
+    require('../src/hooks').run(positional[0], { store, agent: flag('agent', process.env.AGENTHAVEN_AGENT || 'claude-code'), explicitAgent: flag('agent', process.env.AGENTHAVEN_AGENT), workspace })
       .then((code) => { process.exitCode = code; });
+    break;
+  case 'task': case 'brief': case 'doctor': case 'export': case 'import': case 'templates':
+    process.exitCode = require('../src/cli').run(cmd, rawArgs);
+    break;
+  // Reservations, stale work, archive, links, policy and webhooks (src/cli-extra.js); all print JSON.
+  case 'reserve': case 'release': case 'reservations': case 'stale': case 'archive': case 'restore': case 'relate': case 'policy': case 'dod': case 'webhooks':
+    Promise.resolve().then(() => require('../src/cli-extra').run(cmd, positional, { store, agent: flag('agent', process.env.AGENTHAVEN_AGENT) }))
+      .then((out) => { console.log(JSON.stringify(out, null, 2)); if (out && out.ok === false) process.exitCode = 1; }, report);
     break;
   case 'help': case '--help': case '-h':
     console.log(HELP);

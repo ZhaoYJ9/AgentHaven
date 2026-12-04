@@ -32,7 +32,7 @@ test('CLI status prints a short summary of the board', () => {
   s.askQuestion(bug.id, { actor: 'claude', to: 'humans', question: 'Which runner should CI use?' });
   const ship = s.createTask({ title: 'Ship v1', actor: 'you' });
   const claimed = s.claimTask(ship.id, { actor: 'codex' });
-  s.updateTask(ship.id, { version: claimed.version, status: 'review', actor: 'codex' });
+  s.submitForReview(ship.id, { actor: 'codex', summary: 'ready to ship', verification: 'npm test: all passed' });
   const env = { ...process.env, AGENTHAVEN_HOME: home, AGENTHAVEN_WORKSPACE: 'default' };
   const out = execFileSync(process.execPath, [cli, 'status'], { cwd: os.tmpdir(), encoding: 'utf8', env });
   assert.match(out, /Goal: Ship the release \(done when: lint and tests pass\)/);
@@ -261,7 +261,7 @@ test('tasks: create, claim, conflict-safe update, handoff, activity', () => {
   assert.throws(() => s.claimTask(t.id, { actor: 'cursor' }), { code: 'CONFLICT' });
   assert.throws(() => s.updateTask(t.id, { version: 1, status: 'review', actor: 'cursor' }), { code: 'CONFLICT' });
   assert.throws(() => s.updateTask(t.id, { status: 'review', actor: 'cursor' }), { code: 'INVALID' });
-  const updated = s.updateTask(t.id, { version: claimed.version, status: 'review', actor: 'claude' });
+  const updated = s.updateTask(t.id, { version: claimed.version, status: 'blocked', blockedReason: 'waiting for the style guide', actor: 'claude' });
   assert.equal(updated.version, claimed.version + 1);
   const handed = s.handoff(t.id, { actor: 'claude', to: 'cursor', summary: 'Draft done', nextSteps: 'Proofread' });
   assert.equal(handed.assignee, 'cursor');

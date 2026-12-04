@@ -135,7 +135,12 @@ function submit(store, id, opts) {
   let extra = {};
   const hasRepo = Boolean(store.getSettings().repo?.path);
   if (hasRepo) {
-    try { extra = inspectSubmission(store, task); } catch { extra = {}; }
+    // Fail closed: when the worktree cannot be inspected there is no commit to
+    // run the checks on, and approval would rest on the agent's word alone.
+    try { extra = inspectSubmission(store, task); } catch (err) {
+      throw new ConflictError(`cannot inspect the work in ${task.worktree?.path || store.getSettings().repo.path} (${String(err.message).split('\n')[0].slice(0, 200)}), so it cannot be submitted: restore the worktree or repository (or ask a human to set the repository again), then submit again`, task);
+    }
+    if (!extra.sha) throw new ConflictError('no commit found to submit: commit your work first', task);
     if (extra.uncommitted) throw new ConflictError(`commit your changes first: ${extra.uncommitted} uncommitted file(s) in ${task.worktree?.path || store.getSettings().repo.path}`, task);
   }
   const res = store.submitForReview(id, { ...opts, sha: extra.sha, protectedTouched: extra.protectedTouched });

@@ -1,4 +1,4 @@
-> Traducción al español. El [README en inglés](../../README.md) es la referencia; esta versión se tradujo del commit `eb9c66e` (22 de noviembre de 2026, UTC).
+> Traducción al español. El [README en inglés](../../README.md) es la referencia; esta versión se tradujo del commit `eb9c66e` (22 de noviembre de 2026, UTC), y las filas de la tabla sobre las novedades de la versión 0.9.0 se añadieron después.
 
 # AgentHaven
 
@@ -62,4 +62,8 @@ npx -y github:laaielichter/AgentHaven connect
 | Un agente escribe instrucciones envenenadas o una clave filtrada en la memoria compartida, y todos los agentes lo leen | **Guard**: los secretos se eliminan antes de guardar nada, los caracteres invisibles se quitan y las notas con aspecto de instrucción quedan en cuarentena hasta que una persona las libera |
 | Los agentes paralelos chocan en git y editan archivos fuera de su tarea | **Worktree por tarea**, una **comprobación de alcance** de los cambios reales frente a los archivos reclamados y un **radar de conflictos** entre ramas activas |
 | «Las pruebas pasan» sin ejecutarlas, o pruebas debilitadas hasta que pasan | **Comprobaciones verificadas**: AgentHaven ejecuta las comprobaciones configuradas por la persona y guarda un recibo por commit; la aprobación necesita un resultado correcto y cambiar pruebas requiere a una persona |
-| Cada proveedor tiene sus propias herramientas | **Tres formas de entrar**: el plugin MCP, un `WORKBOARD.md` compartido que cualquier agente puede editar y una API HTTP local para scripts |
+| Un agente va a refactorizar una carpeta, pero todavía no hay una tarea para ello | **Reservas temporales de archivos**: archivos, carpetas o globs quedan apartados entre 1 y 480 minutos, y un **hook pre-commit** de git rechaza el commit que toca archivos que tiene otro agente |
+| Una tarea bloqueada o en revisión cuyo agente ya no está retiene sus archivos para siempre | **Recuperación de trabajo parado**: tras 72 horas (configurable) los archivos se liberan, la tarea conserva su motivo y su autor, y se avisa al líder o a una persona |
+| Un tablero con cientos de tareas llena el contexto de un agente | **Listas paginadas y una cola de tareas listas**: `list_tasks` responde con 50 filas cortas y dice, para cada una de las demás, por qué no puede empezar; `brief` resume lo que cambió desde la última sesión del agente; `search_tasks` encuentra el resto |
+| Una llamada repetida escribe dos veces el mismo comentario o coste | **Claves de idempotencia**: una escritura repetida con el mismo `requestId` (o la cabecera `Idempotency-Key`) recibe la primera respuesta y no cambia nada |
+| Cada proveedor tiene sus propias herramientas | **Tres formas de entrar**: el plugin MCP, un `WORKBOARD.md` compartido que cualquier agente puede editar y una API HTTP local para scripts; `agenthaven task ...` hace lo mismo desde cualquier terminal |

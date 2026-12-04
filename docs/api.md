@@ -51,13 +51,13 @@ HTTP schemas; existing Store validation remains authoritative.
 | `POST` | `/api/connections` | Install one/all client configurations; Human HTTP | `client` or `all: true`; no MCP equivalent |
 | `DELETE` | `/api/connections/:id` | Uninstall client configuration; Human HTTP | Client id in path; no MCP equivalent |
 | `PATCH` | `/api/connections` | Enable/disable automatic connection; Human HTTP | `auto` (`false` disables); no MCP equivalent |
-| `GET` | `/api/tasks` | List tasks; Agent | Query `status`, `assignee`; [`list_tasks`](../src/mcp.js) |
-| `POST` | `/api/tasks` | Create task; Agent | `title`, optional `description`, `files`, `dependsOn`, `priority`, `skills`, `criteria`, `review`, `budget`, `parent`, `reviewsRequired`, `reviewer`; [`create_task`](../src/mcp.js) |
+| `GET` | `/api/tasks` | List tasks; Agent | Query `status`, `assignee` return the whole list as an array. With `limit` (default 50, max 200), `cursor`, `ready` (`true`/`false`) or `fields` (comma-separated, or `all`) the answer is one page: `{ tasks, total, limit, nextCursor, readyFor }`, short rows, and `notReady` reasons on open tasks that cannot start; [`list_tasks`](../src/mcp.js) |
+| `POST` | `/api/tasks` | Create task; Agent | `title`, optional `description`, `files`, `dependsOn`, `priority`, `skills`, `criteria`, `review`, `budget`, `parent`, `reviewsRequired`, `reviewer`, `template` (a template name); [`create_task`](../src/mcp.js) |
 | `GET` | `/api/tasks/next` | Preview next available task without claiming; Agent | None; [`next_task`](../src/mcp.js) with `claim: false` |
 | `POST` | `/api/tasks/next` | Select and normally claim next task; Agent | `claim` defaults true, optional `skills`; [`next_task`](../src/mcp.js) (MCP claim default differs) |
 | `GET` | `/api/tasks/:id` | Read task plus lessons; Agent | Task id; [`get_task`](../src/mcp.js) |
 | `PATCH` | `/api/tasks/:id` | Update task under ownership rules; Agent | `version`, changed task fields such as `title`, `status`, `assignee`, `blockedReason`; [`update_task`](../src/mcp.js) |
-| `DELETE` | `/api/tasks/:id` | Delete task under Store rules; Agent | Query `version`; [`delete_task`](../src/mcp.js) |
+| `DELETE` | `/api/tasks/:id` | Delete task: its holder, its creator while unclaimed, or Authority; Agent | Query `version`; [`delete_task`](../src/mcp.js) |
 | `POST` | `/api/tasks/:id/claim` | Claim task plus lessons; Agent | Empty object; [`claim_task`](../src/mcp.js) |
 | `GET` | `/api/guard` | Read guard findings; Agent | Query `limit` (default 50); no MCP equivalent |
 | `POST` | `/api/notes/:id/release` | Release quarantined note; Human HTTP and Store human | Empty object; no MCP equivalent |
@@ -97,7 +97,7 @@ HTTP schemas; existing Store validation remains authoritative.
 | `POST` | `/api/notes` | Save shared note through guard; Agent | `title`, `body`, optional `tags`, `scope`; [`add_note`](../src/mcp.js) |
 | `GET` | `/api/claims` | Read active file claims; Agent | None; [`file_claims`](../src/mcp.js) |
 | `GET` | `/api/agents` | List agents and presence; Agent | None; [`list_agents`](../src/mcp.js) |
-| `POST` | `/api/agents` | Register actor metadata; Agent | `kind`, `vendor`, `model`, `skills`, `description`; [`register_agent`](../src/mcp.js) |
+| `POST` | `/api/agents` | Register actor metadata; Agent (kind `human`, and `agent` to describe someone else: Human) | `kind`, `vendor`, `model`, `skills`, `description`, `agent`; [`register_agent`](../src/mcp.js) |
 | `POST` | `/api/heartbeat` | Renew actor's claims/presence; Agent | Optional `status`; [`heartbeat`](../src/mcp.js) |
 | `GET` | `/api/stats` | Read board totals; Agent | None; [`board_summary`](../src/mcp.js) |
 | `GET` | `/api/events` | Read changes since cursor; Agent | Query `since` (default 0), `limit` (default 100); [`events`](../src/mcp.js) |
@@ -105,14 +105,42 @@ HTTP schemas; existing Store validation remains authoritative.
 | `GET` | `/api/activity` | Read recent activity; Agent | Query `limit` (default 50); [`recent_activity`](../src/mcp.js) |
 | `GET` | `/api/workboard` | Inspect linked folder and instructions; Agent | None; no MCP equivalent |
 | `POST` | `/api/workboard` | Link/create folder and start sync; Agent | Absolute `dir`; no MCP equivalent |
+| `PATCH` | `/api/workboard` | Let `you:` Inbox lines act as the human (default off); Human HTTP (refused with the agent header) | Boolean `inboxHuman`; no MCP equivalent |
 | `DELETE` | `/api/workboard` | Stop sync and unlink folder; Agent | Empty body; no MCP equivalent |
+| `GET` | `/api/reservations` | List file reservations in force; Agent | Query `agent`; [`list_reservations`](../src/mcp.js) |
+| `POST` | `/api/reservations` | Reserve files, folders or globs for a while; Agent | `paths` and/or `globs`, optional `ttlMinutes` (1–480, default 30), `task` (one you hold); [`reserve_files`](../src/mcp.js) |
+| `POST` | `/api/reservations/release` | End reservations early; Agent (another agent's only as Authority, by `id`) | One of `id`, `task`, `paths`, `globs`, `all: true`; [`release_files`](../src/mcp.js) |
+| `GET` | `/api/stale` | Blocked/review tasks whose holder is gone, with a context pack, and those about to go stale; Agent | Query `limit` (default 20, max 50); [`stale_tasks`](../src/mcp.js) |
+| `GET` | `/api/archive` | Page through archived tasks with a summary, or read one in full; Agent | Query `q`, `id`, `offset`, `limit` (default 20, max 100); [`list_archive`](../src/mcp.js) |
+| `POST` | `/api/tasks/:id/archive` | Move a done task to the archive; its assignee or creator, or Authority | Task id; [`archive_task`](../src/mcp.js) |
+| `POST` | `/api/archive/:id/restore` | Bring an archived task back to the board; its assignee or creator, or Authority | Task id; [`restore_task`](../src/mcp.js) |
+| `POST` | `/api/tasks/:id/links` | Add or remove a typed link to another task; Agent | `to`, `type` (`discovered-from`, `duplicates`, `supersedes`, `relates-to`; default `relates-to`), `remove: true`; [`link_tasks`](../src/mcp.js) |
+| `GET` | `/api/policy` | Read the board policy; Agent | None; no MCP equivalent |
+| `PATCH` | `/api/policy` | Change the Definition of Done, `staleHours` or `archiveDays`; Human HTTP | `dod` (list of text), `staleHours` (0 = off), `archiveDays` (0 = off); no MCP equivalent |
+| `GET` | `/api/webhooks` | List webhooks (without secrets) and delivery counts; Human HTTP | None; no MCP equivalent |
+| `PUT` | `/api/webhooks` | Replace the webhook list; Human HTTP | `webhooks`: list of `{ id?, url, events?, allowRemote?, enabled?, secret? }`; a generated secret is returned once in `newSecrets`; no MCP equivalent |
+| `POST` | `/api/webhooks/:id/test` | Queue a `webhook.test` delivery; Human HTTP | Webhook id; no MCP equivalent |
 | `GET` | `/api/stream` | Subscribe to workspace changes; Agent | SSE, `change` events and keepalive comments; no MCP equivalent |
+| `GET` | `/api/search` | Search tasks and notes by words, ranked, with snippets; Agent | Query `q` (required), `status`, `limit` (default 10, max 50), `notes=false`; [`search_tasks`](../src/mcp.js) |
+| `GET` | `/api/brief` | Board digest for the caller: changes since its last brief, held tasks, ready tasks, questions; Agent | Query `peek=true` keeps the cursor; without the actor header nothing is marked as seen; [`brief`](../src/mcp.js) |
+| `GET` | `/api/templates` | List task templates; Agent | None; [`list_templates`](../src/mcp.js) |
+| `PUT` | `/api/templates/:name` | Set a task template; Human HTTP (refused with the agent header) | Body is the template: `description`, `priority`, `files`, `skills`, `criteria`, `review`, `reviewsRequired`, `reviewer`; no MCP equivalent |
+| `DELETE` | `/api/templates/:name` | Remove a task template; Human HTTP (refused with the agent header) | Template name in path; no MCP equivalent |
 
 Connection writes change actual client configuration. Repository/check settings
 can cause local processes to run later. Use a scratch application home for
 experiments. A successful submit/check-start response is not a passing check
 receipt or a completed review. Protected paths still require a human reviewer;
 self-review is refused.
+
+`POST /api/tasks` also takes `discoveredFrom` (a task id), which links the new
+task to the one it was found in. Any non-GET request may carry an
+`Idempotency-Key` header (1–100 letters, digits, `.`, `_`, `:`, `-`): a repeat
+with the same key, actor, path and body gets the first answer and writes
+nothing again; the same key with a different body is a **409**. The last 500
+keys are kept per workspace, and an answer over 4 kB is kept as a pointer
+(`replayed: true` with the task id). See the guides for
+[reservations](guides/reservations.md) and [webhooks](guides/webhooks.md).
 
 ## A scratch task cycle with curl
 
