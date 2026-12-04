@@ -369,10 +369,14 @@ function conflictOf(repo, dir, tip, sha) {
   const files = all.slice(0, LIMITS.files).map((f) => {
     const out = { ...f, regions: [], onTarget: [] };
     const full = path.resolve(dir, f.file);
+    let fd = null;
     try {
-      const st = fs.lstatSync(full);
-      if (full.startsWith(dir + path.sep) && st.isFile() && st.size <= LIMITS.fileBytes) {
-        const lines = fs.readFileSync(full, 'utf8').split('\n');
+      // Open once (never through a symlink) and check and read that same handle, so the file cannot change
+      // between the check and the read.
+      if (full.startsWith(dir + path.sep)) fd = fs.openSync(full, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+      const st = fd === null ? null : fs.fstatSync(fd);
+      if (st && st.isFile() && st.size <= LIMITS.fileBytes) {
+        const lines = fs.readFileSync(fd, 'utf8').split('\n');
         let region = null;
         for (let i = 0; i < lines.length && out.regions.length < LIMITS.regions; i++) {
           const line = lines[i];
@@ -381,7 +385,7 @@ function conflictOf(repo, dir, tip, sha) {
           else if (region && line.startsWith('>>>>>>> ')) { out.regions.push({ line: region.line, target: region.target, branch: region.branch }); region = null; } else if (region && region[region.side].length < LIMITS.excerpt) region[region.side].push(line.slice(0, 200));
         }
       }
-    } catch { /* deleted on one side: no text to show */ }
+    } catch { /* deleted on one side, or a symlink: no text to show */ } finally { if (fd !== null) fs.closeSync(fd); }
     // Who changed this file on the target since the two lines of work split.
     if (base) {
       const log = run(repo, repo.path, ['log', '--no-merges', '--format=%h%x09%an%x09%s', '-n', '5', `${base}..${tip}`, '--', f.file]).out;
