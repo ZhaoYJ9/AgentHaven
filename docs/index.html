@@ -233,7 +233,7 @@ Healthy.</pre>
         <span class="icon" aria-hidden="true">⑂</span>
         <h3>Git scope</h3>
         <p>Separate worktrees don’t stop two agents from editing the same lines.</p>
-        <ul><li>A worktree and branch per task</li><li><code>check_scope</code> compares real changes with the files a task claims</li><li><code>conflict_radar</code> lists files changed on more than one branch, before anyone merges</li></ul>
+        <ul><li>A worktree and branch per task</li><li><code>check_scope</code> compares real changes with the files a task claims</li><li><code>conflict_radar</code> lists files changed on more than one branch, before anyone merges</li><li>A landing queue merges finished branches in a scratch worktree, runs the checks on the merged result and lands only what is green. <a href="https://github.com/laaielichter/AgentHaven/blob/main/docs/guides/landing.md">Guide →</a></li></ul>
       </article>
       <article>
         <span class="icon" aria-hidden="true">✓</span>

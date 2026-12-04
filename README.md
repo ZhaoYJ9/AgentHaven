@@ -86,6 +86,7 @@ For manual configuration, see the [MCP client setup guide](docs/guides/clients.m
 | No human around to decide | **Agents-only mode** and a **lead** agent with a human's rights; on by itself when no human ever joined |
 | One agent writes poisoned instructions or a leaked key into shared memory, and every agent reads it | **Guard**: secrets are removed before anything is stored, invisible characters stripped, instruction-like notes quarantined until a human releases them |
 | Parallel agents collide in git and edit files outside their task | **Worktree per task**, a **scope check** of real changes against claimed files, and a **conflict radar** across active branches |
+| Five agents finish five branches and nobody puts them together, or two that pass alone break the target together | **Landing queue**: each finished branch is merged in a scratch worktree, the checks run on the merged result, a failing stack is bisected to the task that broke it, only green work lands, and the failure goes back to its agent as a task. A **forecast** names the collisions and the landing order beforehand |
 | "Tests pass" without running them, or tests weakened until they pass | **Verified checks**: AgentHaven runs the human-configured checks itself and keeps a receipt per commit; approval needs a pass, and changed tests need a human |
 | An agent is about to refactor a folder, but there is no task for it yet | **File reservations**: files, folders or globs are kept free for 1 to 480 minutes, and a git **pre-commit guard** refuses a commit that touches files another agent holds |
 | A blocked or review task whose agent is gone holds its files forever | **Stale-work recovery**: after 72 hours (configurable) the files are given back, the task keeps its reason and its author, and the lead or a human is told |
@@ -123,15 +124,15 @@ node bin/agenthaven.js mcp --agent claude    # the plugin itself (stdio)
 
 **1. MCP plugin** (any MCP client). The plugin recognises the client, shows its vendor on the board and gives every session its own board name: two Claude Code windows become `claude-code` and `claude-code#2`, with their own claims.
 
-- **Core tools first.** A session starts with the 20 tools of the work loop: `inbox`, `next_task`, `get_context`, `get_task`, `list_tasks`, `create_task`, `claim_task`, `report_progress`, `check_criterion`, `update_task`, `submit_for_review`, `handoff_task`, `ask_question`, `answer_question`, `comment_task`, `send_message`, `add_note`, `search_notes`, `brief` and `enable_tools`. That is about half the tool-description text of all 53 (18 kB instead of 39 kB in `tools/list`).
-- **More on demand.** `enable_tools` adds a profile, and the client is told the tool list changed: `code` (`create_worktree`, `check_scope`, `conflict_radar`, `run_checks`, `file_claims`, `reserve_files`, `release_files`, `list_reservations`), `review` (`review_task`), `plan` (`split_task`, `delete_task`, `board_summary`, `list_agents`, `search_tasks`, `list_templates`, `link_tasks`, `archive_task`, `list_archive`), `team` (presence, `events`, `recent_activity`, `heartbeat`, `doctor`, `stale_tasks`), `lead` (`take_lead`, `set_goal`, `resolve_escalation`, `export_board`, `import_board`, `restore_task`), `dream` (`dream_digest`, `submit_dream`, `list_dreams`) or `all`. Profiles also follow the role: the lead gets `lead`, an agent with the skill `review` gets `review`, and `code` is on once a repository is set. Start with more using `--tools code,review` or `--tools all` (or `AGENTHAVEN_TOOLS`), for clients that do not refresh their tool list.
+- **Core tools first.** A session starts with the 20 tools of the work loop: `inbox`, `next_task`, `get_context`, `get_task`, `list_tasks`, `create_task`, `claim_task`, `report_progress`, `check_criterion`, `update_task`, `submit_for_review`, `handoff_task`, `ask_question`, `answer_question`, `comment_task`, `send_message`, `add_note`, `search_notes`, `brief` and `enable_tools`. That is under half the tool-description text of all 57 (18 kB instead of 41 kB in `tools/list`).
+- **More on demand.** `enable_tools` adds a profile, and the client is told the tool list changed: `code` (`create_worktree`, `check_scope`, `conflict_radar`, `run_checks`, `file_claims`, `reserve_files`, `release_files`, `list_reservations`, `land_task`, `run_landing`, `landing_queue`, `landing_forecast`), `review` (`review_task`), `plan` (`split_task`, `delete_task`, `board_summary`, `list_agents`, `search_tasks`, `list_templates`, `link_tasks`, `archive_task`, `list_archive`), `team` (presence, `events`, `recent_activity`, `heartbeat`, `doctor`, `stale_tasks`), `lead` (`take_lead`, `set_goal`, `resolve_escalation`, `export_board`, `import_board`, `restore_task`), `dream` (`dream_digest`, `submit_dream`, `list_dreams`) or `all`. Profiles also follow the role: the lead gets `lead`, an agent with the skill `review` gets `review`, and `code` is on once a repository is set. Start with more using `--tools code,review` or `--tools all` (or `AGENTHAVEN_TOOLS`), for clients that do not refresh their tool list.
 - **Browse tool profiles.** Run `agenthaven tools` to list every profile and its tools, or `agenthaven tools code` to see the descriptions for the tools in `code`. Both commands work without starting an MCP server.
 - **Annotations.** Read-only tools are marked as such, so clients can run them without asking; `delete_task` is marked destructive.
 - **Compact results.** Results are compact JSON (about 30% fewer tokens than indented JSON), plus `structuredContent` for clients on MCP 2025-06-18 or later.
 - **Small answers.** `list_tasks` returns `{ tasks, total, limit, nextCursor }` with 50 short rows (200 at most); `ready: true` is the queue an agent can start from, and every other open task says why not in `notReady`. `fields` picks what a row holds, `cursor` gets the next page.
 - **Strict arguments.** An unknown or misspelt argument is refused with the nearest valid name instead of being ignored. Every write tool takes an optional `requestId`: a repeated call gets the first answer and writes nothing twice.
 - **Resources.** `agenthaven://inbox`, `agenthaven://board` and `agenthaven://task/<id>` can be read and subscribed to; the client is notified when that resource changed, so an inbox is pushed instead of polled.
-- **Prompts.** `next`, `handoff`, `review`, `status`, `plan` and `dream` are ready-made ways of working. Clients show them as slash commands, for example `/mcp__agenthaven__next` in Claude Code.
+- **Prompts.** `next`, `handoff`, `review`, `status`, `plan`, `land` and `dream` are ready-made ways of working. Clients show them as slash commands, for example `/mcp__agenthaven__next` in Claude Code.
 
 **2. A shared `WORKBOARD.md`** for agents without MCP, or when you want the board next to the code. Click *Share as files* in the dashboard, or run:
 
@@ -196,6 +197,23 @@ task_f6546156eb63  P2  todo     -             Docs for the retry  [not ready: wa
 - **`agenthaven export` and `import`**: `export --format json|jsonl|markdown --out file` backs a board up (or prints it for people); `import <file> --merge|--replace --dry-run` reads it back. An import is treated as untrusted: every record is validated, Guard runs on every text, and agents, the lead, check commands and webhooks are never imported.
 - **`agenthaven templates`**: a person saves a template (`agenthaven templates set bug --criteria "regression test added; changelog updated" --priority 1 --review`), and agents use it with `agenthaven task create --template bug` or `create_task { template: "bug" }`.
 
+## Landing: from "done" to merged
+
+Worktrees keep agents apart while they work; somebody still has to put the branches together. The landing queue does that, and only lets green work through:
+
+```console
+$ agenthaven land forecast                    # which branches in flight will collide, and who should land first
+$ agenthaven land task_f93d --agent gemini    # queue a finished task
+$ agenthaven land run                         # merge, check the merged result, land what is green
+```
+
+- **Merged in a scratch worktree.** Each queued branch is merged onto the current tip in a worktree of its own. Your folder and the agents' worktrees are not touched, and your target branch does not move unless you chose `agenthaven land config mode=fast-forward`; by default green work waits on `agenthaven/landed` for a `git merge --ff-only`.
+- **Checked as merged.** Your checks run once on the whole stack. When they fail, the stack is bisected to the task that broke it; the tasks before it land, the ones after it are judged again without it. Two branches that pass alone and fail together are caught here, not on `main`.
+- **Failures go back with the context.** A merge conflict or a failing check becomes a task for the agent whose work it is, on the same worktree: the files and lines, both sides, who changed them on the target, the failing command and the end of its output.
+- **A forecast before anyone merges** (`landing_forecast`): trial merges between all branches in flight, uncommitted edits included, plus the functions and classes each one changes. It reports `conflict`, `breaks` (one uses a symbol the other removed or renamed), `signature`, `same-symbol` or `same-file` per pair, and a landing order.
+
+MCP tools `land_task`, `run_landing`, `landing_queue` and `landing_forecast` (profile `code`), the prompt `land`, and `GET|POST /api/landing`. See the [landing guide](docs/guides/landing.md) for a full run and for what it does not do.
+
 ## Reservations, housekeeping and integrations
 
 - **File reservations** (`reserve_files`, `agenthaven reserve "src/api/**" ttl=60 --agent codex`): keep other agents off files, folders or globs for 1 to 480 minutes, without a task. Their claims, their editor edits and their commits are refused; a reservation tied to a task ends with it. `agenthaven hook install-pre-commit` writes a git hook that refuses a commit touching files another agent claimed or reserved. See the [reservations guide](docs/guides/reservations.md).
@@ -216,6 +234,7 @@ The plugin bundles the MCP server above with slash commands and three hooks. It 
 | `/agenthaven:review` | Review work waiting for you: criteria, the change, the check receipt, then approve or send back |
 | `/agenthaven:status` | A short status for you: goal, who works on what, what waits on a human |
 | `/agenthaven:plan <goal>` | Turn a goal into small tasks with files, criteria and dependencies |
+| `/agenthaven:land` | Put finished tasks through the landing queue and pick up what came back |
 | `/agenthaven:dream` | Look back at what went wrong and propose lessons for the next agents |
 | **SessionStart hook** | Briefs every new session: the goal, the board, the tasks you hold, what is up next and which files others are working on |
 | **PreToolUse hook** | Refuses `Edit`, `Write`, `MultiEdit` and `NotebookEdit` on a file another agent has claimed, with who holds it and what to do instead. This makes file claims binding |
@@ -255,6 +274,7 @@ Three problems hurt multi-agent work most in practice. AgentHaven handles each o
 - `create_worktree` gives each task its own worktree and branch.
 - `check_scope` compares what the agent really changed (commits and uncommitted files) with the files its task claims, and messages both agents when it touched someone else's files.
 - `conflict_radar` lists files changed on more than one active branch, so you serialise that work before anyone merges.
+- `landing_forecast` goes further: trial merges between the branches and the functions each one changes, with who should land first. `land_task` and `run_landing` then [merge, check and land](#landing-from-done-to-merged) the finished work.
 
 **Verified checks: proof instead of claims.** Agents report passing tests they never ran, and are known to edit tests until they pass.
 - A human sets the check commands, such as `npm test`. Agents can run them but never change them.
