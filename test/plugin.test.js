@@ -96,7 +96,7 @@ test('prompts: listed, filled in, and required arguments enforced', () => {
   const h = createHandler({ store: tmpStore() });
   assert.deepEqual(init(h).capabilities.prompts, {});
   const names = rpc(h, 'prompts/list').result.prompts.map((p) => p.name);
-  assert.deepEqual(names, ['next', 'handoff', 'review', 'status', 'plan', 'dream']);
+  assert.deepEqual(names, ['next', 'handoff', 'review', 'status', 'plan', 'land', 'dream']);
   const next = rpc(h, 'prompts/get', { name: 'next' }).result;
   assert.equal(next.messages[0].role, 'user');
   assert.match(next.messages[0].content.text, /next_task with claim=true/);

@@ -9,4 +9,5 @@ module.exports = {
   webhooks: require('./webhooks'),
   idempotency: require('./idempotency'),
   precommit: require('./precommit'),
+  landing: require('./landing'),
 };

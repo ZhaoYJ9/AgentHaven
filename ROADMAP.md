@@ -8,8 +8,8 @@ contributors; comment on the issue before you start.
 ## Phase 1: a smarter plugin (0.5, done)
 
 - [x] **Claude Code plugin with hooks**: a briefing at session start, edits to files another agent has claimed are refused, and a nudge to report or hand off before going quiet on a task.
-- [x] **Slash commands** from MCP prompts: `next`, `handoff`, `review`, `status`, `plan`, `dream`.
-- [x] **Tool profiles**: a small set of core tools to start with (20 of 53 today, about half the tool-description text), more with `enable_tools` or by role.
+- [x] **Slash commands** from MCP prompts: `next`, `handoff`, `review`, `status`, `plan`, `land`, `dream`.
+- [x] **Tool profiles**: a small set of core tools to start with (20 of 57 today, about half the tool-description text), more with `enable_tools` or by role.
 - [x] **Tool annotations**: read-only and destructive tools are marked, so clients ask less.
 - [x] **Compact, structured results**: about 30% fewer tokens, plus `structuredContent`.
 - [x] **One board name per session**: `claude-code` and `claude-code#2` no longer share claims.
@@ -34,6 +34,8 @@ contributors; comment on the issue before you start.
 
 ## Phase 3: from board to control room (0.7)
 
+- [x] **Landing queue**: finished branches are merged in a scratch worktree, checked as merged, bisected when red and landed when green, with a forecast of collisions between branches in flight ([guide](docs/guides/landing.md)).
+- [ ] **The landing queue in the dashboard**: the queue, the last run and the forecast as a view, with a run button.
 - [ ] **Start agents from the dashboard**: run Claude Code, Codex or Gemini CLI headless in the task's worktree, with live output and a stop button.
 - [ ] **Timeline** per agent and per task: claims, progress, handoffs and checks, to replay what happened.
 - [ ] **Automatic cost tracking**: a hook reports token use, with a cost view per agent, vendor and goal, and a budget for the whole goal.

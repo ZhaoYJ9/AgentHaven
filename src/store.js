@@ -117,7 +117,7 @@ function defaultDataDir() {
 // Names that become object keys (agents, metrics). `__proto__` and friends
 // would reach Object.prototype through a plain object, so they are never names.
 // Settings only a person changes: the lead and other agents never do, through any door.
-const HUMAN_SETTINGS = ['inboxHuman', 'dod', 'staleHours', 'archiveDays', 'webhooks', 'templates'];
+const HUMAN_SETTINGS = ['inboxHuman', 'dod', 'staleHours', 'archiveDays', 'webhooks', 'templates', 'landing'];
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const NAME_FIELDS = new Set(['actor', 'agent', 'name', 'assignee', 'reviewer', 'to']);
 const isReservedKey = (key) => RESERVED_KEYS.has(String(key).trim());
@@ -1168,7 +1168,8 @@ class Store {
       } else {
         task.approvals = [];
         task.counters.rejections += 1;
-        Object.assign(task, { status: 'doing' });
+        // The submitted commit was not accepted: it no longer vouches for the work.
+        Object.assign(task, { status: 'doing', submittedSha: null });
         if (task.counters.rejections >= ESCALATE_AT) Store.escalate(data, task, `sent back in review ${task.counters.rejections} times: author and reviewer disagree on what done means`);
       }
       if (task.assignee) Store.message(data, { from: actor, to: task.assignee, body: approve ? (finished ? `Approved "${task.title}".` : `Approved "${task.title}" (${task.approvals.length}/${task.reviewsRequired}).`) : `Changes requested on "${task.title}": ${comment}`, task: id, kind: approve ? 'approval' : 'changes-requested' });
