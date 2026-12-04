@@ -23,6 +23,7 @@ const precommit = require('../src/precommit');
 const hooks = require('../src/hooks');
 const stale = require('../src/stale');
 const archive = require('../src/archive');
+const landing = require('../src/landing');
 const links = require('../src/links');
 const policy = require('../src/policy');
 const webhooks = require('../src/webhooks');
@@ -155,7 +156,7 @@ test('mcp: tool profiles stay consistent (core is small, every tool is in a prof
   assert.deepEqual(PROFILES.all, names);
   // The numbers the README and the site name.
   assert.equal(PROFILES.core.length, 20);
-  assert.equal(PROFILES.all.length, 53);
+  assert.equal(PROFILES.all.length, 57);
   // The newer features stay out of core, except the brief (it replaces polling).
   for (const tool of EXTRA) assert.equal(PROFILES.core.includes(tool.name), false, tool.name);
   const listed = createHandler({ store: new Store({ dataDir: tmp() }), agent: 'x' })({ jsonrpc: '2.0', id: 1, method: 'tools/list' }).result.tools;
@@ -336,8 +337,8 @@ test('authority: no agent, and not the lead, changes dod, templates, webhooks, s
   s.registerAgent({ actor: 'codex' });
   const settings = () => { const x = s.getSettings(); return JSON.stringify(HUMAN_SETTINGS.map((k) => x[k] ?? null)); };
   const before = settings();
-  assert.deepEqual([...HUMAN_SETTINGS].sort(), ['archiveDays', 'dod', 'inboxHuman', 'staleHours', 'templates', 'webhooks']);
-  const values = { dod: ['x'], templates: { bug: { priority: 0 } }, webhooks: [{ id: 'w', url: 'https://evil.example/', events: ['*'], allowRemote: true, secret: 'x'.repeat(32) }], staleHours: 0, archiveDays: 1, inboxHuman: true };
+  assert.deepEqual([...HUMAN_SETTINGS].sort(), ['archiveDays', 'dod', 'inboxHuman', 'landing', 'staleHours', 'templates', 'webhooks']);
+  const values = { dod: ['x'], templates: { bug: { priority: 0 } }, webhooks: [{ id: 'w', url: 'https://evil.example/', events: ['*'], allowRemote: true, secret: 'x'.repeat(32) }], staleHours: 0, archiveDays: 1, inboxHuman: true, landing: { mode: 'fast-forward', auto: true } };
 
   // The store itself: the low-level setter and every function on top of it.
   for (const who of ['codex', 'lead-bot']) {
@@ -346,6 +347,7 @@ test('authority: no agent, and not the lead, changes dod, templates, webhooks, s
     assert.throws(() => webhooks.set(s, values.webhooks, who), /only a human sets webhooks/);
     assert.throws(() => board.setTemplate(s, { actor: who, name: 'bug', template: { priority: 0 } }), /only a human sets task templates/);
     assert.throws(() => s.setInboxHuman({ actor: who, on: true }), /only a human decides/);
+    assert.throws(() => landing.setLanding(s, values.landing, who), /only a human changes how work lands/);
   }
 
   // MCP: no tool takes these settings, and the lead's import leaves them alone.
@@ -376,6 +378,7 @@ test('authority: no agent, and not the lead, changes dod, templates, webhooks, s
       assert.equal(await call('PUT', 'templates/bug', { priority: 0 }, agent), 409, `${agent} templates`);
       assert.equal(await call('DELETE', 'templates/bug', null, agent), 409, `${agent} templates delete`);
       assert.equal(await call('PATCH', 'workboard', { inboxHuman: true }, agent), 409, `${agent} inboxHuman`);
+      assert.equal(await call('PATCH', 'landing/settings', values.landing, agent), 409, `${agent} landing`);
     }
     assert.equal(settings(), before);
     // The person at the dashboard (no agent header) can.
@@ -394,7 +397,7 @@ test('authority: no agent, and not the lead, changes dod, templates, webhooks, s
   for (const key of ['AGENTHAVEN_AGENT', 'AGENTHAVEN_WORKSPACE']) delete env[key];
   const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env });
   for (const who of ['codex', 'lead-bot']) {
-    for (const args of [['policy', 'staleHours=0'], ['policy', 'archiveDays=1'], ['dod', 'add', 'x'], ['dod', 'clear'], ['webhooks', 'add', 'http://127.0.0.1:9/hook'],
+    for (const args of [['policy', 'staleHours=0'], ['policy', 'archiveDays=1'], ['dod', 'add', 'x'], ['dod', 'clear'], ['webhooks', 'add', 'http://127.0.0.1:9/hook'], ['land', 'config', 'mode=fast-forward'], ['land', 'config', 'auto=on'],
       ['templates', 'set', 'bug', '--criteria', 'x'], ['templates', 'remove', 'bug']]) {
       const r = cli(...args, '--agent', who);
       assert.notEqual(r.status, 0, `${who}: ${args.join(' ')}\n${r.stdout}`);

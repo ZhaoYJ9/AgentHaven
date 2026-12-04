@@ -120,6 +120,12 @@ HTTP schemas; existing Store validation remains authoritative.
 | `GET` | `/api/webhooks` | List webhooks (without secrets) and delivery counts; Human HTTP | None; no MCP equivalent |
 | `PUT` | `/api/webhooks` | Replace the webhook list; Human HTTP | `webhooks`: list of `{ id?, url, events?, allowRemote?, enabled?, secret? }`; a generated secret is returned once in `newSecrets`; no MCP equivalent |
 | `POST` | `/api/webhooks/:id/test` | Queue a `webhook.test` delivery; Human HTTP | Webhook id; no MCP equivalent |
+| `GET` | `/api/landing` | The landing queue, a page of its history (newest first), the last run, and how far the landing branch is ahead of the target; Agent | Query `limit` (1–100, default 20), `offset`; [`landing_queue`](../src/tools-extra.js) |
+| `POST` | `/api/landing` | Queue a done task to land; its assignee or Authority | `task`, optional `branch` (only for a task without a worktree); [`land_task`](../src/tools-extra.js) |
+| `DELETE` | `/api/landing/:id` | Take a task (or queue entry) out of the queue; who queued it, its assignee or Authority | Task id or entry id; [`land_task`](../src/tools-extra.js) with `remove` |
+| `POST` | `/api/landing/run` | Start a run of the queue in the background (merge, check the merged result, land what is green); Agent | Empty body; answers `{ started, queued }`, results arrive in `GET /api/landing` and the inbox; [`run_landing`](../src/tools-extra.js) |
+| `GET` | `/api/landing/forecast` | Which branches in flight will collide, how, and who should land first; Agent | Query `limit` (2–20); [`landing_forecast`](../src/tools-extra.js) |
+| `PATCH` | `/api/landing/settings` | Change where green work goes; Human HTTP | Any of `mode` (`branch` or `fast-forward`), `branch`, `batch` (1–20), `auto`; no MCP equivalent |
 | `GET` | `/api/stream` | Subscribe to workspace changes; Agent | SSE, `change` events and keepalive comments; no MCP equivalent |
 | `GET` | `/api/search` | Search tasks and notes by words, ranked, with snippets; Agent | Query `q` (required), `status`, `limit` (default 10, max 50), `notes=false`; [`search_tasks`](../src/mcp.js) |
 | `GET` | `/api/brief` | Board digest for the caller: changes since its last brief, held tasks, ready tasks, questions; Agent | Query `peek=true` keeps the cursor; without the actor header nothing is marked as seen; [`brief`](../src/mcp.js) |
@@ -140,7 +146,8 @@ with the same key, actor, path and body gets the first answer and writes
 nothing again; the same key with a different body is a **409**. The last 500
 keys are kept per workspace, and an answer over 4 kB is kept as a pointer
 (`replayed: true` with the task id). See the guides for
-[reservations](guides/reservations.md) and [webhooks](guides/webhooks.md).
+[reservations](guides/reservations.md), [webhooks](guides/webhooks.md) and
+[landing](guides/landing.md).
 
 ## A scratch task cycle with curl
 

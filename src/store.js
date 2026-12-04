@@ -117,7 +117,7 @@ function defaultDataDir() {
 // Names that become object keys (agents, metrics). `__proto__` and friends
 // would reach Object.prototype through a plain object, so they are never names.
 // Settings only a person changes: the lead and other agents never do, through any door.
-const HUMAN_SETTINGS = ['inboxHuman', 'dod', 'staleHours', 'archiveDays', 'webhooks', 'templates'];
+const HUMAN_SETTINGS = ['inboxHuman', 'dod', 'staleHours', 'archiveDays', 'webhooks', 'templates', 'landing'];
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const NAME_FIELDS = new Set(['actor', 'agent', 'name', 'assignee', 'reviewer', 'to']);
 const isReservedKey = (key) => RESERVED_KEYS.has(String(key).trim());

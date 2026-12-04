@@ -1,11 +1,12 @@
 'use strict';
-// MCP tools for reservations, stale work, the archive and links, and the
+// MCP tools for reservations, stale work, the archive, links and landing, and the
 // `requestId` idempotency key on every write tool. Registered from mcp.js.
 const idempotency = require('./idempotency');
 const reservations = require('./reservations');
 const stale = require('./stale');
 const archive = require('./archive');
 const links = require('./links');
+const landing = require('./landing');
 
 const str = (description) => ({ type: 'string', description });
 const list = (description) => ({ type: 'array', items: { type: 'string' }, description });
@@ -39,6 +40,18 @@ const EXTRA = [
   { name: 'link_tasks', description: 'Link a task to another: discovered-from (found while working on it), duplicates, supersedes or relates-to. Links are context for the next agent; they do not block a claim (use dependsOn for order).',
     inputSchema: { type: 'object', properties: { ...id, to: str('The other task id'), type: { type: 'string', enum: links.TYPES, description: 'Default relates-to' }, remove: { type: 'boolean', description: 'Remove the link instead' } }, required: ['id', 'to'] },
     run: (s, a, actor) => links.linkTasks(s, a.id, { actor, to: a.to, type: a.type || 'relates-to', remove: Boolean(a.remove) }) },
+  { name: 'land_task', description: 'Put your finished task (done, and approved when it needs review) in the landing queue: AgentHaven merges its branch onto the current target in a scratch worktree, runs the checks on the merged result and lands it only when green. A conflict or failing check comes back to you as a task with the exact context. Then call run_landing.',
+    inputSchema: { type: 'object', properties: { ...id, branch: str('Only for a task without a worktree: the branch its work is on'), remove: { type: 'boolean', description: 'Take the task out of the queue instead' } }, required: ['id'] },
+    run: (s, a, actor) => (a.remove ? landing.dequeue(s, a.id, { actor }) : landing.enqueue(s, a.id, { actor, branch: a.branch })) },
+  { name: 'run_landing', description: 'Process the landing queue now: merge each queued branch onto the target, run the checks once on the stack, bisect a failing stack to the task that broke it, land what is green and hand the rest back. Runs in the background (results in inbox and landing_queue); wait=true answers with the full report.',
+    inputSchema: { type: 'object', properties: { wait: { type: 'boolean', description: 'Wait for the run and return its report; only for quick check suites' } } },
+    run: (s, a, actor) => (a.wait ? landing.runTrain(s, { actor }) : landing.startRun(s, { actor })) },
+  { name: 'landing_queue', description: 'The landing queue: what waits to land (in order), what landed, conflicted or failed and why (a page of history, newest first), the last run, and how far the landing branch is ahead of the target.',
+    inputSchema: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: landing.LIMITS.page, description: 'History rows (default 20)' }, offset: { type: 'integer', minimum: 0 } } },
+    run: (s, a) => landing.status(s, { limit: a.limit, offset: a.offset }) },
+  { name: 'landing_forecast', description: 'Before you merge or submit: which branches in flight will collide and who should land first. Trial-merges every pair (uncommitted edits included) and compares the functions and classes each changes: conflict, breaks (one uses a symbol the other removed or renamed), signature, same-symbol or same-file, with a landing order.',
+    inputSchema: { type: 'object', properties: { limit: { type: 'integer', minimum: 2, maximum: landing.LIMITS.forecast, description: 'Branches to compare, most recently active first (default 20)' } } },
+    run: (s, a) => landing.forecast(s, { limit: a.limit }) },
 ];
 
 // Tools that write: each takes an optional requestId.
@@ -49,12 +62,13 @@ const WRITES = ['create_task', 'claim_task', 'next_task', 'update_task', 'report
 function register({ TOOLS, PROFILES, READ_ONLY, IDEMPOTENT }) {
   if (TOOLS.some((t) => t.name === 'reserve_files')) return;
   TOOLS.push(...EXTRA);
-  PROFILES.code.push('reserve_files', 'release_files', 'list_reservations');
-  PROFILES.plan.push('link_tasks', 'archive_task', 'list_archive');
+  PROFILES.code.push('reserve_files', 'release_files', 'list_reservations', 'land_task', 'run_landing', 'landing_queue', 'landing_forecast');
+  PROFILES.review.push('landing_queue', 'landing_forecast');
+  PROFILES.plan.push('link_tasks', 'archive_task', 'list_archive', 'landing_forecast');
   PROFILES.team.push('list_reservations', 'stale_tasks');
-  PROFILES.lead.push('stale_tasks', 'archive_task', 'restore_task', 'list_archive', 'release_files');
-  for (const name of ['list_reservations', 'stale_tasks', 'list_archive']) READ_ONLY.add(name);
-  for (const name of ['release_files', 'link_tasks']) IDEMPOTENT.add(name);
+  PROFILES.lead.push('stale_tasks', 'archive_task', 'restore_task', 'list_archive', 'release_files', 'land_task', 'run_landing', 'landing_queue', 'landing_forecast');
+  for (const name of ['list_reservations', 'stale_tasks', 'list_archive', 'landing_queue', 'landing_forecast']) READ_ONLY.add(name);
+  for (const name of ['release_files', 'link_tasks', 'land_task']) IDEMPOTENT.add(name); // queueing a queued task answers with its place
 
   const create = TOOLS.find((t) => t.name === 'create_task');
   // Several tools share one `properties` object in mcp.js, so a schema is copied before it gains a field.

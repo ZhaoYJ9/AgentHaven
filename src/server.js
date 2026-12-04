@@ -15,7 +15,7 @@ const checks = require('./checks');
 const gitx = require('./git');
 const connect = require('./connect');
 const board = require('./board');
-const { reservations, stale, archive, links, policy, webhooks, idempotency } = require('./board-extras');
+const { reservations, stale, archive, links, policy, webhooks, idempotency, landing } = require('./board-extras');
 
 const UI_DIR = path.join(__dirname, '..', 'ui');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
@@ -29,6 +29,7 @@ function createServer({ store, dataDir, human = 'you', onError = () => {}, dream
   dataDir ||= store ? store.dataDir : defaultDataDir();
   const dreamers = new Map();
   const hookers = new Map();
+  const landers = new Map();
   const storeFor = (name) => {
     if (!stores.has(name)) stores.set(name, new Store({ dataDir, workspace: name }));
     const s = stores.get(name);
@@ -36,6 +37,8 @@ function createServer({ store, dataDir, human = 'you', onError = () => {}, dream
     if (dream && !dreamers.has(name)) dreamers.set(name, dreams.schedule(s, { onError: (err) => onError(err, name) }));
     // Every open workspace delivers its webhooks from this process (settings.webhooks).
     if (deliver && !hookers.has(name)) hookers.set(name, webhooks.start(s, { onError: (err) => onError(err, name) }));
+    // With landing set to auto, every open workspace runs its landing queue from this process.
+    if (!landers.has(name)) landers.set(name, landing.schedule(s, { onError: (err) => onError(err, name) }));
     return s;
   };
   if (store) { stores.set(store.workspace, store); storeFor(store.workspace); }
@@ -204,6 +207,13 @@ function createServer({ store, dataDir, human = 'you', onError = () => {}, dream
     ['GET', /^\/api\/webhooks$/, (q, b, a) => { person(a, 'reads the webhooks'); return { webhooks: webhooks.list(a.s), delivery: hookers.get(a.s.workspace)?.status() || null }; }],
     ['PUT', /^\/api\/webhooks$/, (q, b, a) => { person(a, 'sets webhooks'); return webhooks.set(a.s, b.webhooks, a.actor); }],
     ['POST', /^\/api\/webhooks\/([\w-]+)\/test$/, (q, b, a, id) => { person(a, 'tests a webhook'); return (hookers.get(a.s.workspace) || fail('INVALID', 'webhook delivery is off in this server')).ping(id); }],
+    // The landing queue: finished work is merged onto the target, checked as merged and landed when green.
+    ['GET', /^\/api\/landing$/, (q, b, a) => landing.status(a.s, { limit: q.get('limit') ?? undefined, offset: q.get('offset') ?? undefined })],
+    ['POST', /^\/api\/landing$/, (q, b, a) => landing.enqueue(a.s, String(b.task ?? ''), { actor: a.actor, branch: b.branch })],
+    ['DELETE', /^\/api\/landing\/([\w-]+)$/, (q, b, a, id) => landing.dequeue(a.s, id, { actor: a.actor })],
+    ['POST', /^\/api\/landing\/run$/, (q, b, a) => landing.startRun(a.s, { actor: a.actor })],
+    ['GET', /^\/api\/landing\/forecast$/, (q, b, a) => landing.forecast(a.s, { limit: q.get('limit') ?? undefined })],
+    ['PATCH', /^\/api\/landing\/settings$/, (q, b, a) => { person(a, 'changes how work lands'); return landing.setLanding(a.s, b, a.actor); }],
   ];
   const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
   // Policy, webhooks, task templates and the "you:" switch are for the person at the dashboard: a request with the agent header is refused, whatever name it carries.
@@ -291,7 +301,7 @@ function createServer({ store, dataDir, human = 'you', onError = () => {}, dream
     if (!full.startsWith(UI_DIR + path.sep) || req.method !== 'GET') return send(404, { error: 'not found' });
     fs.readFile(full, (err, data) => (err ? send(404, { error: 'not found' }) : send(200, data, MIME[path.extname(full)] || 'application/octet-stream')));
   });
-  server.on('close', () => { for (const h of hookers.values()) h.stop(); hookers.clear(); });
+  server.on('close', () => { for (const h of [...hookers.values(), ...landers.values()]) h.stop(); hookers.clear(); landers.clear(); });
   server.on('close', () => { if (autoTimer) clearInterval(autoTimer); for (const w of [...watchers.values(), ...dreamers.values()]) w.stop(); watchers.clear(); dreamers.clear(); });
   return server;
 }

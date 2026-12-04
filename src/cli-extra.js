@@ -1,15 +1,15 @@
 'use strict';
-// CLI verbs for reservations, stale work, the archive, links, board policy and
-// webhooks. Every command prints JSON, so scripts and agents without MCP can
+// CLI verbs for reservations, stale work, the archive, links, board policy,
+// webhooks and the landing queue. Every command prints JSON, so scripts and agents without MCP can
 // read the answer. Options are `name=value` words (ttl=60, task=<id>).
 //
 // Without --agent (or AGENTHAVEN_AGENT) a command acts as the person at this
 // computer, like `agenthaven repo` and `agenthaven checks`.
-const { reservations, stale, archive, links, policy, webhooks } = require('./board-extras');
+const { reservations, stale, archive, links, policy, webhooks, landing } = require('./board-extras');
 const { ValidationError } = require('./store');
 
-const COMMANDS = ['reserve', 'release', 'reservations', 'stale', 'archive', 'restore', 'relate', 'policy', 'dod', 'webhooks'];
-const OPTIONS = ['ttl', 'task', 'events', 'secret', 'staleHours', 'archiveDays', 'offset', 'limit'];
+const COMMANDS = ['reserve', 'release', 'reservations', 'stale', 'archive', 'restore', 'relate', 'policy', 'dod', 'webhooks', 'land'];
+const OPTIONS = ['ttl', 'task', 'events', 'secret', 'staleHours', 'archiveDays', 'offset', 'limit', 'branch', 'mode', 'batch', 'auto', 'max'];
 
 const HELP = `  agenthaven reserve <path|glob> ... [ttl=30] [task=<id>]    reserve files for a while (--agent name); prints JSON
   agenthaven release <reservation id | all | path|glob ...> [task=<id>]   end reservations early
@@ -22,7 +22,13 @@ const HELP = `  agenthaven reserve <path|glob> ... [ttl=30] [task=<id>]    reser
   agenthaven relate <task> <type> <other task> [remove]      link tasks: discovered-from, duplicates, supersedes, relates-to
   agenthaven policy [staleHours=72] [archiveDays=30]         human: show or set the board policy
   agenthaven dod [add <text> | remove <number> | clear]      human: the Definition of Done every new task gets
-  agenthaven webhooks [add <url> [events=task.done,task.*] [allow-remote] | remove <id> | test <id>]   human: POST board events to a URL`;
+  agenthaven webhooks [add <url> [events=task.done,task.*] [allow-remote] | remove <id> | test <id>]   human: POST board events to a URL
+  agenthaven land <task id> [branch=<name>]                  queue a finished task to land (--agent name); prints JSON
+  agenthaven land run [max=<n>]                              merge the queue onto the target, check the merged result, land what is green
+  agenthaven land status [limit=20] [offset=0]               the queue, what landed or failed and why, the last run
+  agenthaven land forecast [limit=20]                        which branches in flight will collide, and who should land first
+  agenthaven land remove <task id>                           take a task out of the queue
+  agenthaven land config [mode=branch|fast-forward] [branch=<name>] [batch=8] [auto=on|off]   human: where green work goes`;
 
 // Splits `name=value` options from plain words.
 function parse(words) {
@@ -101,6 +107,29 @@ function run(cmd, words, { store, agent } = {}) {
       }
       if (rest[0] === 'test') return webhooks.test(s, need(rest[1], 'webhooks test <id>'));
       throw new ValidationError('usage: agenthaven webhooks [add <url> [events=a,b] [allow-remote] | remove <id> | test <id>]');
+    }
+    case 'land': {
+      const usage = 'land <task id> [branch=<name>] | run [max=<n>] | status | forecast | remove <task id> | config [mode=branch|fast-forward] [branch=<name>] [batch=8] [auto=on|off]';
+      const verb = need(rest[0], usage);
+      const taskId = (ref) => (/^land_[0-9a-f]+$/.test(ref) ? ref : require('./cli').resolveId(s, ref));
+      if (verb === 'run') { const report = landing.runTrain(s, { actor, max: opts.max === undefined ? undefined : whole(opts.max, 'max') }); return { ok: !report.stopped && !report.conflicts?.length && !report.failed?.length, ...report }; }
+      if (verb === 'status' || verb === 'queue') return landing.status(s, { limit: opts.limit === undefined ? undefined : whole(opts.limit, 'limit'), offset: opts.offset === undefined ? undefined : whole(opts.offset, 'offset') });
+      if (verb === 'forecast') return landing.forecast(s, { limit: opts.limit === undefined ? undefined : whole(opts.limit, 'limit') });
+      if (verb === 'remove') return landing.dequeue(s, taskId(need(rest[1], 'land remove <task id>')), { actor });
+      if (verb === 'config') {
+        const changes = {};
+        if (opts.mode !== undefined) changes.mode = opts.mode;
+        if (opts.branch !== undefined) changes.branch = opts.branch;
+        if (opts.batch !== undefined) changes.batch = whole(opts.batch, 'batch');
+        if (opts.auto !== undefined) {
+          if (!['on', 'off', 'true', 'false'].includes(opts.auto)) throw new ValidationError('auto must be on or off');
+          changes.auto = opts.auto === 'on' || opts.auto === 'true';
+        }
+        if (rest.length > 1) throw new ValidationError(`unknown setting ${rest[1]}; ${usage}`);
+        return Object.keys(changes).length ? landing.setLanding(s, changes, actor) : landing.settingsOf(s);
+      }
+      if (rest.length > 1) throw new ValidationError(`usage: agenthaven ${usage}`);
+      return landing.enqueue(s, taskId(verb), { actor, branch: opts.branch });
     }
     default: throw new ValidationError(`unknown command ${cmd}`);
   }

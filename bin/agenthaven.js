@@ -362,8 +362,8 @@ switch (cmd) {
   case 'task': case 'brief': case 'doctor': case 'export': case 'import': case 'templates':
     process.exitCode = require('../src/cli').run(cmd, rawArgs);
     break;
-  // Reservations, stale work, archive, links, policy and webhooks (src/cli-extra.js); all print JSON.
-  case 'reserve': case 'release': case 'reservations': case 'stale': case 'archive': case 'restore': case 'relate': case 'policy': case 'dod': case 'webhooks':
+  // Reservations, stale work, archive, links, policy, webhooks and landing (src/cli-extra.js); all print JSON.
+  case 'reserve': case 'release': case 'reservations': case 'stale': case 'archive': case 'restore': case 'relate': case 'policy': case 'dod': case 'webhooks': case 'land':
     Promise.resolve().then(() => require('../src/cli-extra').run(cmd, positional, { store, agent: flag('agent', process.env.AGENTHAVEN_AGENT) }))
       .then((out) => { console.log(JSON.stringify(out, null, 2)); if (out && out.ok === false) process.exitCode = 1; }, report);
     break;
