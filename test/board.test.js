@@ -722,7 +722,11 @@ test('workboard: uncheck respects claim ownership and alive renews only owned cl
   assert.equal(run(`codex: uncheck ${id} 1`).ok, true);
   assert.equal(s.getTask(task.id).criteria[0].done, false);
   assert.equal(s.getTask(task.id).criteria[1].done, false);
-  assert.equal(run(`you: check ${id} 2`).ok, true, 'a human retains override authority');
+  // A line in the file names its own writer, so "you:" there has no human rights;
+  // the human keeps the override where the writer is known (dashboard, HTTP API).
+  assert.equal(run(`you: check ${id} 2`).ok, false, 'a "you:" line in the file is not a human');
+  assert.equal(s.getTask(task.id).criteria[1].done, false);
+  assert.equal(s.setCriterion(task.id, { actor: 'you', criterion: '2', done: true }).criteria[1].done, true, 'a human retains override authority');
   assert.equal(s.getTask(task.id).criteria[1].done, true);
 
   const missing = run(`codex: check ${id}`);
