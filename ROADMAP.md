@@ -9,19 +9,19 @@ contributors; comment on the issue before you start.
 
 - [x] **Claude Code plugin with hooks**: a briefing at session start, edits to files another agent has claimed are refused, and a nudge to report or hand off before going quiet on a task.
 - [x] **Slash commands** from MCP prompts: `next`, `handoff`, `review`, `status`, `plan`, `dream`.
-- [x] **Tool profiles**: 19 core tools to start with (43% fewer tokens of tool descriptions), more with `enable_tools` or by role.
+- [x] **Tool profiles**: a small set of core tools to start with (20 of 53 today, about half the tool-description text), more with `enable_tools` or by role.
 - [x] **Tool annotations**: read-only and destructive tools are marked, so clients ask less.
 - [x] **Compact, structured results**: about 30% fewer tokens, plus `structuredContent`.
 - [x] **One board name per session**: `claude-code` and `claude-code#2` no longer share claims.
 - [ ] The same hooks for Gemini CLI ([#21](https://github.com/laaielichter/AgentHaven/issues/21)) and Codex.
-- [ ] More one-click connects: Zed ([#9](https://github.com/laaielichter/AgentHaven/issues/9)) and VS Code / Copilot ([#12](https://github.com/laaielichter/AgentHaven/issues/12)).
+- [x] More one-click connects: Zed ([#9](https://github.com/laaielichter/AgentHaven/issues/9)) and VS Code / Copilot ([#12](https://github.com/laaielichter/AgentHaven/issues/12)).
 
 ## Small things anyone can pick up
 
-- [ ] `agenthaven status` in the terminal ([#16](https://github.com/laaielichter/AgentHaven/issues/16))
+- [x] `agenthaven status` in the terminal ([#16](https://github.com/laaielichter/AgentHaven/issues/16))
 - [ ] `?` shows the dashboard's keyboard shortcuts ([#17](https://github.com/laaielichter/AgentHaven/issues/17))
-- [ ] A setup guide for Codex, Gemini CLI and Cursor ([#18](https://github.com/laaielichter/AgentHaven/issues/18))
-- [ ] `agenthaven tools` lists the tool profiles ([#19](https://github.com/laaielichter/AgentHaven/issues/19))
+- [x] A setup guide for Codex, Gemini CLI and Cursor ([#18](https://github.com/laaielichter/AgentHaven/issues/18))
+- [x] `agenthaven tools` lists the tool profiles ([#19](https://github.com/laaielichter/AgentHaven/issues/19))
 - [ ] Guard: more API key formats ([#7](https://github.com/laaielichter/AgentHaven/issues/7))
 
 ## Phase 2: people in the loop (0.6)
@@ -30,7 +30,7 @@ contributors; comment on the issue before you start.
 - [ ] **Review with the diff**: the task's real git diff, the check receipt and the scope result side by side, with approve or send back.
 - [ ] **Notifications** ([#20](https://github.com/laaielichter/AgentHaven/issues/20)): desktop notifications and a tray badge when an agent asks a human, a review is ready or a task escalates.
 - [ ] **Questions in the client** (MCP elicitation): a question for humans, or a budget raise, appears as a form in Claude, Cursor or VS Code.
-- [ ] **Live updates for agents**: the board as MCP resources with update notifications, so agents react to their inbox instead of polling.
+- [x] **Live updates for agents**: the board as MCP resources with update notifications, so agents react to their inbox instead of polling (0.9).
 
 ## Phase 3: from board to control room (0.7)
 

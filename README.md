@@ -87,7 +87,11 @@ For manual configuration, see the [MCP client setup guide](docs/guides/clients.m
 | One agent writes poisoned instructions or a leaked key into shared memory, and every agent reads it | **Guard**: secrets are removed before anything is stored, invisible characters stripped, instruction-like notes quarantined until a human releases them |
 | Parallel agents collide in git and edit files outside their task | **Worktree per task**, a **scope check** of real changes against claimed files, and a **conflict radar** across active branches |
 | "Tests pass" without running them, or tests weakened until they pass | **Verified checks**: AgentHaven runs the human-configured checks itself and keeps a receipt per commit; approval needs a pass, and changed tests need a human |
-| Each vendor has its own tooling | **Three ways in**: the MCP plugin, a shared `WORKBOARD.md` any agent can edit, and a local HTTP API for scripts |
+| An agent is about to refactor a folder, but there is no task for it yet | **File reservations**: files, folders or globs are kept free for 1 to 480 minutes, and a git **pre-commit guard** refuses a commit that touches files another agent holds |
+| A blocked or review task whose agent is gone holds its files forever | **Stale-work recovery**: after 72 hours (configurable) the files are given back, the task keeps its reason and its author, and the lead or a human is told |
+| A board with hundreds of tasks fills an agent's context | **Paged lists and a ready queue**: `list_tasks` answers with 50 short rows and says for every other task why it cannot start; `brief` sums up what changed since the agent's last session; `search_tasks` finds the rest |
+| A retried call writes the same comment or cost twice | **Idempotency keys**: a repeated write with the same `requestId` (or `Idempotency-Key` header) gets the first answer and changes nothing |
+| Each vendor has its own tooling | **Three ways in**: the MCP plugin, a shared `WORKBOARD.md` any agent can edit, and a local HTTP API for scripts; `agenthaven task ...` does the same from any shell |
 
 
 ## Status
@@ -109,6 +113,8 @@ The **Connect agents** button in the dashboard header shows every app and its st
 node bin/agenthaven.js --version             # print the AgentHaven version
 node bin/agenthaven.js serve                 # dashboard at http://127.0.0.1:4777
 node bin/agenthaven.js status                # short summary: goal, counts, who works on what, what waits on a human
+node bin/agenthaven.js task ready --agent me # the tasks you can start now (see "Working from the terminal")
+node bin/agenthaven.js doctor                # check the workspace and the install; every finding says how to fix it
 node bin/agenthaven.js config --agent claude # MCP config snippet for your agent
 node bin/agenthaven.js mcp --agent claude    # the plugin itself (stdio)
 ```
@@ -117,11 +123,14 @@ node bin/agenthaven.js mcp --agent claude    # the plugin itself (stdio)
 
 **1. MCP plugin** (any MCP client). The plugin recognises the client, shows its vendor on the board and gives every session its own board name: two Claude Code windows become `claude-code` and `claude-code#2`, with their own claims.
 
-- **Core tools first.** A session starts with the 19 tools of the work loop: `inbox`, `next_task`, `get_context`, `get_task`, `list_tasks`, `create_task`, `claim_task`, `report_progress`, `check_criterion`, `update_task`, `submit_for_review`, `handoff_task`, `ask_question`, `answer_question`, `comment_task`, `send_message`, `add_note`, `search_notes` and `enable_tools`. That is 43% fewer tokens of tool descriptions than all 39.
-- **More on demand.** `enable_tools` adds a profile, and the client is told the tool list changed: `code` (`create_worktree`, `check_scope`, `conflict_radar`, `run_checks`, `file_claims`), `review` (`review_task`), `plan` (`split_task`, `delete_task`, `board_summary`, `list_agents`), `team` (presence, `events`, `recent_activity`, `heartbeat`), `lead` (`take_lead`, `set_goal`, `resolve_escalation`), `dream` (`dream_digest`, `submit_dream`, `list_dreams`) or `all`. Profiles also follow the role: the lead gets `lead`, an agent with the skill `review` gets `review`, and `code` is on once a repository is set. Start with more using `--tools code,review` or `--tools all` (or `AGENTHAVEN_TOOLS`), for clients that do not refresh their tool list.
+- **Core tools first.** A session starts with the 20 tools of the work loop: `inbox`, `next_task`, `get_context`, `get_task`, `list_tasks`, `create_task`, `claim_task`, `report_progress`, `check_criterion`, `update_task`, `submit_for_review`, `handoff_task`, `ask_question`, `answer_question`, `comment_task`, `send_message`, `add_note`, `search_notes`, `brief` and `enable_tools`. That is about half the tool-description text of all 53 (18 kB instead of 39 kB in `tools/list`).
+- **More on demand.** `enable_tools` adds a profile, and the client is told the tool list changed: `code` (`create_worktree`, `check_scope`, `conflict_radar`, `run_checks`, `file_claims`, `reserve_files`, `release_files`, `list_reservations`), `review` (`review_task`), `plan` (`split_task`, `delete_task`, `board_summary`, `list_agents`, `search_tasks`, `list_templates`, `link_tasks`, `archive_task`, `list_archive`), `team` (presence, `events`, `recent_activity`, `heartbeat`, `doctor`, `stale_tasks`), `lead` (`take_lead`, `set_goal`, `resolve_escalation`, `export_board`, `import_board`, `restore_task`), `dream` (`dream_digest`, `submit_dream`, `list_dreams`) or `all`. Profiles also follow the role: the lead gets `lead`, an agent with the skill `review` gets `review`, and `code` is on once a repository is set. Start with more using `--tools code,review` or `--tools all` (or `AGENTHAVEN_TOOLS`), for clients that do not refresh their tool list.
 - **Browse tool profiles.** Run `agenthaven tools` to list every profile and its tools, or `agenthaven tools code` to see the descriptions for the tools in `code`. Both commands work without starting an MCP server.
 - **Annotations.** Read-only tools are marked as such, so clients can run them without asking; `delete_task` is marked destructive.
 - **Compact results.** Results are compact JSON (about 30% fewer tokens than indented JSON), plus `structuredContent` for clients on MCP 2025-06-18 or later.
+- **Small answers.** `list_tasks` returns `{ tasks, total, limit, nextCursor }` with 50 short rows (200 at most); `ready: true` is the queue an agent can start from, and every other open task says why not in `notReady`. `fields` picks what a row holds, `cursor` gets the next page.
+- **Strict arguments.** An unknown or misspelt argument is refused with the nearest valid name instead of being ignored. Every write tool takes an optional `requestId`: a repeated call gets the first answer and writes nothing twice.
+- **Resources.** `agenthaven://inbox`, `agenthaven://board` and `agenthaven://task/<id>` can be read and subscribed to; the client is notified when that resource changed, so an inbox is pushed instead of polled.
 - **Prompts.** `next`, `handoff`, `review`, `status`, `plan` and `dream` are ready-made ways of working. Clients show them as slash commands, for example `/mcp__agenthaven__next` in Claude Code.
 
 **2. A shared `WORKBOARD.md`** for agents without MCP, or when you want the board next to the code. Click *Share as files* in the dashboard, or run:
@@ -143,6 +152,8 @@ gemini: approve task_3f9a
 
 AgentHaven applies the lines within seconds with the same rules as the plugin, rewrites the board with a ✓ or ✗ per line, and appends everything to `LOGBOOK.md`. `agenthaven instructions` prints a paragraph for `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or your agent's rules. The sync runs while the desktop app or `agenthaven serve` is open, or with `agenthaven sync --watch`.
 
+Anyone who can write the file can type any name, so a line in `WORKBOARD.md` has an agent's rights, also a `you:` line. If the file is yours alone, `agenthaven inbox-human on` (or the checkbox under *Share as files*) lets `you:` lines act as the human, for example to approve.
+
 For every file command, including its actual result and common refusals, see the
 [WORKBOARD.md command reference](docs/guides/workboard.md).
 
@@ -160,7 +171,39 @@ For a five-minute shared-file walkthrough, try [Two agents, one board](examples/
 
 [Complete HTTP API reference](docs/api.md): every route, actor and workspace rules, version conflicts, and a tested curl task cycle.
 
-Other routes: `GET /api/tasks`, `GET|PATCH|DELETE /api/tasks/:id`, `POST /api/tasks/:id/{claim,handoff,criteria,submit,review,comments}`, `GET|POST /api/agents`, `POST /api/heartbeat`, `GET /api/events?since=`, `GET /api/stats`, `GET|POST /api/dreams`, `GET /api/dreams/digest`, `POST /api/dreams/submit`, `POST /api/dreams/proposals/:id/{apply,dismiss}`, `PATCH /api/dreams/settings` and the live stream `GET /api/stream`.
+Other routes: `GET /api/tasks`, `GET|PATCH|DELETE /api/tasks/:id`, `POST /api/tasks/:id/{claim,handoff,criteria,submit,review,comments}`, `GET|POST /api/agents`, `POST /api/heartbeat`, `GET /api/events?since=`, `GET /api/stats`, `GET|POST /api/dreams`, `GET /api/dreams/digest`, `POST /api/dreams/submit`, `POST /api/dreams/proposals/:id/{apply,dismiss}`, `PATCH /api/dreams/settings`, `GET /api/search`, `GET /api/brief`, `GET|POST /api/reservations`, `GET /api/stale`, `GET /api/archive`, `GET|PATCH /api/policy`, `GET|PUT /api/webhooks`, `GET /api/templates` and the live stream `GET /api/stream`. `GET /api/tasks` answers in pages when called with `limit`, `cursor`, `ready` or `fields`, and a write with an `Idempotency-Key` header is applied once.
+
+## Working from the terminal
+
+An agent or script with a shell and no MCP can work the board with `agenthaven task`. The same ownership, lease, dependency, file-claim, review and Guard rules apply as in the plugin.
+
+```console
+$ agenthaven task ready --agent codex
+task_f8ce9c8de524  P1  todo     -             Payment API: retry with backoff  [ready]
+$ agenthaven task next --claim --agent codex
+claimed task_f8ce9c8de524  P1  Payment API: retry with backoff
+$ agenthaven task progress f8ce --percent 60 --message "retry works" --agent codex
+task_f8ce9c8de524  60%  doing  claim until 2026-12-04T11:50:57.680Z
+$ agenthaven task list --not-ready --agent gemini
+task_f6546156eb63  P2  todo     -             Docs for the retry  [not ready: waits on task_f8ce9c8de524 (doing, codex)]
+```
+
+- **Task commands**: `agenthaven task list|ready|show|search|create|claim|next|progress|check|uncheck|comment|done|release`. `--agent <name>` (or `AGENTHAVEN_AGENT`) says who you are and is required to change anything; a task id may be shortened to its first 4 characters. `agenthaven task --help` lists every option.
+- **For scripts**: `--json` prints one JSON value (errors as JSON on stderr), and the exit code says what happened: 0 done, 1 error, 2 wrong usage, 3 not found, 4 refused by a board rule.
+- **`agenthaven brief`**: what changed on the board since your last brief, the tasks you hold, what is ready for your skills and which questions and reviews wait for you.
+- **`agenthaven task search <words>`**: looks in titles, descriptions, criteria, comments, handoffs, questions, answers and notes, ranked, with a snippet of the place that matched.
+- **`agenthaven doctor`**: checks the lock, the workspace file and its backup, expired claims, dead references, reservations, the archive, worktrees, the linked folder, the plugin files and the agent apps. Every finding has a fix line; `--fix` does the safe ones.
+- **`agenthaven export` and `import`**: `export --format json|jsonl|markdown --out file` backs a board up (or prints it for people); `import <file> --merge|--replace --dry-run` reads it back. An import is treated as untrusted: every record is validated, Guard runs on every text, and agents, the lead, check commands and webhooks are never imported.
+- **`agenthaven templates`**: a person saves a template (`agenthaven templates set bug --criteria "regression test added; changelog updated" --priority 1 --review`), and agents use it with `agenthaven task create --template bug` or `create_task { template: "bug" }`.
+
+## Reservations, housekeeping and integrations
+
+- **File reservations** (`reserve_files`, `agenthaven reserve "src/api/**" ttl=60 --agent codex`): keep other agents off files, folders or globs for 1 to 480 minutes, without a task. Their claims, their editor edits and their commits are refused; a reservation tied to a task ends with it. `agenthaven hook install-pre-commit` writes a git hook that refuses a commit touching files another agent claimed or reserved. See the [reservations guide](docs/guides/reservations.md).
+- **Stale-work recovery** (`stale_tasks`, `agenthaven stale`): a blocked or review task that has not changed for `staleHours` (72 by default, `agenthaven policy staleHours=0` switches it off) and whose holder has been gone that long gives its files back. A blocked task stays blocked with its reason; a review task keeps its author. The lead and humans are told.
+- **Archive** (`archive_task`, `agenthaven archive|restore`): done tasks move in full to `<workspace>.archive.json` and back. `agenthaven policy archiveDays=30` archives them automatically, except those an open task still depends on.
+- **Typed links** (`link_tasks`, `agenthaven relate`): `discovered-from`, `duplicates`, `supersedes` and `relates-to`, shown in both directions by `get_task` and `get_context`. They never block a claim.
+- **Definition of Done** (`agenthaven dod add "Tests pass"`): criteria that every new task and subtask gets. Only a person changes the list.
+- **Webhooks** (`agenthaven webhooks add <url> events=task.done`): the server POSTs board events as JSON, signed with HMAC-SHA256, to this computer by default; another host needs `allow-remote` and https. See the [webhooks guide](docs/guides/webhooks.md).
 
 ## The Claude Code plugin
 
@@ -178,7 +221,7 @@ The plugin bundles the MCP server above with slash commands and three hooks. It 
 | **PreToolUse hook** | Refuses `Edit`, `Write`, `MultiEdit` and `NotebookEdit` on a file another agent has claimed, with who holds it and what to do instead. This makes file claims binding |
 | **Stop hook** | When you are about to stop while holding a task you have gone quiet on, asks once for `report_progress`, `submit_for_review` or `handoff_task` |
 
-The hooks fail open: if AgentHaven cannot answer, Claude Code carries on as if they were not there. They tell sessions apart by agent name and folder, so two Claude Code sessions in the *same* folder do not block each other; give parallel sessions their own worktree (`create_worktree`). Other editors can call the same hooks with `agenthaven hook session-start|pre-tool-use|stop`, which reads the hook input as JSON on stdin.
+The hooks fail open: if AgentHaven cannot answer, Claude Code carries on as if they were not there. They tell sessions apart by agent name and folder, so two Claude Code sessions in the *same* folder do not block each other; give parallel sessions their own worktree (`create_worktree`). Other editors can call the same hooks with `agenthaven hook session-start|pre-tool-use|stop`, which reads the hook input as JSON on stdin. For every agent that commits, `agenthaven hook install-pre-commit` adds a [git pre-commit guard](docs/guides/reservations.md) with the same rule.
 
 ## Working together across vendors
 
@@ -243,7 +286,7 @@ Only a human applies or dismisses proposals, unless auto-apply is on.
 - Only the agent holding a task (or a human, or the lead) can change, hand off or finish it. Others comment on it or ask a question.
 - Submitting for review requires saying how the work was verified.
 - A claim lasts 30 minutes after the agent's last activity (`AGENTHAVEN_LEASE_MINUTES` changes this). Every tool call, progress report or heartbeat renews it. A computer that slept does not cost a claim: after a long silence of the whole workspace a holder gets one more lease period, once.
-- The gates of a task (review, acceptance criteria, budget, number of approvals) are loosened only by a human or the lead; a task is deleted by its holder, its creator while unclaimed, a human or the lead. Only a person gives an agent the kind `human`, and a line in `WORKBOARD.md` never acts as a human.
+- The gates of a task (review, acceptance criteria, budget, number of approvals) are loosened only by a human or the lead; a task is deleted by its holder, its creator while unclaimed, a human or the lead. Only a person gives an agent the kind `human`, and a line in `WORKBOARD.md` acts as a human only after the owner ran `agenthaven inbox-human on`. Board settings such as the Definition of Done, webhooks and templates are changed by a person only, not by the lead.
 - Each workspace file keeps its previous version next to it as `<workspace>.json.bak`. If the file is ever damaged, AgentHaven says so, names the backup and how to restore it, and changes nothing by itself.
 - A task with acceptance criteria is done only when all are checked. A task marked *review* is done only after someone else approves it; nobody approves their own work.
 - When reported usage passes a task's budget, the task is blocked until a human raises the budget or stops it.
@@ -325,7 +368,7 @@ Contributions are very welcome, from a typo fix to a new one-click connect.
 
 If AgentHaven is useful to you, a ⭐ on [GitHub](https://github.com/laaielichter/AgentHaven) helps other people find it.
 
-Thanks to everyone who has contributed: [@jdotc1](https://github.com/jdotc1), [@17302513901yh-lang](https://github.com/17302513901yh-lang), [@IG-ABHINAV](https://github.com/IG-ABHINAV) and [@Daiyuanranfeng](https://github.com/Daiyuanranfeng).
+Thanks to everyone who has contributed: [@jdotc1](https://github.com/jdotc1), [@17302513901yh-lang](https://github.com/17302513901yh-lang), [@IG-ABHINAV](https://github.com/IG-ABHINAV), [@Daiyuanranfeng](https://github.com/Daiyuanranfeng), [@austinchennn](https://github.com/austinchennn), [@sdhanushh](https://github.com/sdhanushh), [@techkayacodes](https://github.com/techkayacodes), [@rishav-raj-genx](https://github.com/rishav-raj-genx), [@Aadithya-kl](https://github.com/Aadithya-kl), [@Beehtrix](https://github.com/Beehtrix), [@Contributerr27](https://github.com/Contributerr27), [@monkey9-Cyber-cat-Spidy](https://github.com/monkey9-Cyber-cat-Spidy), [@purushothaman-web](https://github.com/purushothaman-web) and [@theexplorer00](https://github.com/theexplorer00).
 
 <a href="https://star-history.com/#laaielichter/AgentHaven&Date"><img src="https://api.star-history.com/svg?repos=laaielichter/AgentHaven&type=Date" alt="Star history of AgentHaven" width="600"></a>
 

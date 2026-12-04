@@ -222,4 +222,6 @@ td.n { color: var(--muted); }
 .gh .star { color: #9cbf2b; font-size: 15px; }
 .btn.sm { padding: 10px 18px; font-size: 15px; }
 #contribute .steps .n { background: var(--accent); color: var(--accent-ink); }
+.code.term { margin-top: 44px; }
+.code.term + .pillars { margin-top: 18px; }
 @media (max-width: 560px) { .gh span:not(.star) { display: none; } }
