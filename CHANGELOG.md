@@ -3,6 +3,10 @@
 All notable changes to AgentHaven. Full notes for each version are in [`docs/releases/`](docs/releases/),
 and the installers are on the [Releases page](https://github.com/laaielichter/AgentHaven/releases).
 
+## Unreleased
+
+- Thanks to @ocakciomursel-pixel for refusing a file when sharing a workboard (#278, #311), to @kannan3520 and to @abhicodes-007 for their fixes (#273, #275).
+
 ## 0.10.2
 
 Fixes from an audit of the last releases. Nothing new to learn; a few things are stricter.
