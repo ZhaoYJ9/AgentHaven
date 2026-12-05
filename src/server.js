@@ -180,6 +180,8 @@ function createServer({ store, dataDir, human = 'you', onError = () => {}, dream
     ['POST', /^\/api\/workboard$/, (q, b, a) => {
       if (typeof b.dir !== 'string' || !path.isAbsolute(b.dir)) throw Object.assign(new Error('dir must be an absolute folder path'), { code: 'INVALID' });
       const dir = path.resolve(b.dir);
+      const st = fs.statSync(dir, { throwIfNoEntry: false });
+      if (st && !st.isDirectory()) throw Object.assign(new Error(`not a folder: ${dir}`), { code: 'INVALID' });
       fs.mkdirSync(dir, { recursive: true });
       a.s.setSettings({ workboardDir: dir, workboardResults: [] }, a.actor);
       workboard.syncOnce(a.s, dir);
