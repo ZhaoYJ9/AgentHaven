@@ -42,6 +42,7 @@ npx -y github:laaielichter/AgentHaven serve
 ```
 
 Open the dashboard at <http://127.0.0.1:4777>, set a goal and add a few tasks. Then connect an agent.
+Press `?` on the dashboard to see the keyboard shortcuts.
 
 **Claude Code: install the plugin** (MCP tools, slash commands and hooks in one step). In Claude Code:
 

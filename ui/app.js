@@ -442,7 +442,9 @@ document.addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]') || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
   if (e.key === 'n') { e.preventDefault(); $('#task-title').focus(); }
   if (e.key === '/') { e.preventDefault(); $('#filter').focus(); }
+  if (e.key === '?') { e.preventDefault(); $('#shortcuts-dialog').showModal(); }
 });
+$('#shortcuts-dialog').addEventListener('close', () => { if (pending) refresh(); });
 
 // ---- code and checks -------------------------------------------------------------------
 

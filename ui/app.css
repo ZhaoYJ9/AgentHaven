@@ -92,6 +92,10 @@ aside section{background:var(--panel);border:1px solid var(--line);border-radius
 /* dialogs */
 dialog{border:1px solid var(--line);border-radius:14px;background:var(--paper);color:var(--ink);width:min(720px,94vw);padding:18px 20px;box-shadow:0 20px 60px rgb(0 0 0 / .25)}
 #ws-dialog{width:min(420px,94vw)}#share-dialog{width:min(620px,94vw)}
+#shortcuts-dialog{width:min(340px,94vw)}
+#shortcuts-dialog dl{display:grid;grid-template-columns:max-content 1fr;gap:8px 12px;align-items:baseline;margin:0}
+#shortcuts-dialog dd{margin:0}
+#shortcuts-dialog kbd{display:inline-block;min-width:2ch;text-align:center;font-family:var(--mono);border:1px solid var(--line);border-radius:4px;padding:0 5px;background:var(--panel)}
 dialog::backdrop{background:rgb(0 0 0 / .4)}
 dialog label{display:grid;gap:4px;font-size:12px;color:var(--muted)}
 dialog label input,dialog label textarea,dialog label select{color:var(--ink);font-size:14px}
